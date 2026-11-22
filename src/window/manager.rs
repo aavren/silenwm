@@ -36,3 +36,51 @@ impl WindowManager {
             .collect()
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn window(id: u64) -> Window {
+        Window {
+            id: WindowId(id),
+            title: format!("Window {id}"),
+            mode: WindowMode::Tiled,
+        }
+    }
+
+    #[test]
+    fn adding_a_window_focuses_it() {
+        let mut manager = WindowManager::new();
+        manager.add_window(window(1));
+        manager.add_window(window(2));
+        assert_eq!(manager.focused, Some(WindowId(2)));
+        assert_eq!(
+            manager
+                .windows
+                .iter()
+                .find(|window| window.id == WindowId(2))
+                .unwrap()
+                .title,
+            "Window 2"
+        );
+    }
+
+    #[test]
+    fn removing_the_focused_window_focuses_another() {
+        let mut manager = WindowManager::new();
+        manager.add_window(window(1));
+        manager.add_window(window(2));
+        manager.remove_window(WindowId(2));
+        assert_eq!(manager.focused, Some(WindowId(1)));
+    }
+
+    #[test]
+    fn removing_the_last_window_clears_focus() {
+        let mut manager = WindowManager::new();
+        manager.add_window(window(1));
+        manager.remove_window(WindowId(1));
+        assert_eq!(manager.focused, None);
+        assert!(manager.tiled_windows().is_empty());
+    }
+}
