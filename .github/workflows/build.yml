@@ -1,0 +1,46 @@
+name: Build and verify SilenWM
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  fedora:
+    runs-on: ubuntu-latest
+    container: quay.io/fedora/fedora:45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - cc: gcc
+            cxx: g++
+            build_type: Release
+          - cc: clang
+            cxx: clang++
+            build_type: Debug
+    steps:
+      - name: Install build and smoke-test dependencies
+        run: |
+          dnf -y install git gcc gcc-c++ clang cmake ninja-build pkgconf-pkg-config python3 \
+            'pkgconfig(wlroots-0.20)' 'pkgconfig(wayland-client)' 'pkgconfig(wayland-scanner)' \
+            wlr-protocols-devel wayland-protocols \
+            'pkgconfig(xkbcommon)' 'pkgconfig(libinput)' 'pkgconfig(pixman-1)' 'pkgconfig(libdrm)' \
+            'pkgconfig(zlib)' 'pkgconfig(jsoncpp)' 'pkgconfig(tomlplusplus)' 'pkgconfig(Qt6Widgets)' \
+            qt6-qtwayland qt6-qtimageformats 'pkgconfig(gio-2.0)' glib2 wl-clipboard gtk3 python3-gobject
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Configure
+        env:
+          CC: ${{ matrix.cc }}
+          CXX: ${{ matrix.cxx }}
+        run: cmake -S . -B build-ci -G Ninja -DCMAKE_BUILD_TYPE=${{ matrix.build_type }} -DCMAKE_INSTALL_PREFIX=/usr
+      - name: Compile
+        run: cmake --build build-ci --parallel 2
+      - name: Unit, staging, and uninstall tests
+        run: ctest --test-dir build-ci --output-on-failure
+      - name: Headless desktop regression
+        run: python3 tests/session-smoke.py build-ci --backend headless --shell

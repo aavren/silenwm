@@ -11,7 +11,7 @@ QVector<ShellWindow> runningWindows(const QJsonObject& snapshot) {
     for (const auto& value : snapshot.value(QStringLiteral("windows")).toArray()) {
         const auto object = value.toObject();
         const auto id = object.value(QStringLiteral("id")).toInteger();
-        if (id <= 0) continue;
+        if (id <= 0 || !object.value(QStringLiteral("manageable")).toBool(true)) continue;
         auto appId = object.value(QStringLiteral("app_id")).toString();
         auto title = object.value(QStringLiteral("title")).toString().simplified();
         if (title.isEmpty()) title = appId;

@@ -1,14 +1,28 @@
 #include "silenwm/core/compositor.hpp"
 #include "silenwm/common/config.hpp"
 #include "silenwm/common/logging.hpp"
+#include "silenwm/version.hpp"
 
-int main() {
+#include <cstdlib>
+#include <iostream>
+#include <string_view>
+
+int main(int argc, char** argv) {
     using namespace silenwm;
 
-    // Initialize logging
-    init_logging(LogLevel::Info);
+    if (argc == 2 && std::string_view(argv[1]) == "--version") {
+        std::cout << "SilenWM " << build::version;
+        if (build::revision[0]) std::cout << " (" << build::revision << ')';
+        std::cout << '\n';
+        return 0;
+    }
+    if (argc != 1) {
+        std::cerr << "Usage: silenwm [--version]\n";
+        return (argc == 2 && std::string_view(argv[1]) == "--help") ? 0 : 2;
+    }
 
-    LOG_INFO("Starting SilenWM v0.2.0");
+    init_logging(std::getenv("SILENWM_DEBUG") ? LogLevel::Debug : LogLevel::Info);
+    LOG_INFO("Starting SilenWM v{}", build::version);
 
     // Load configuration
     ConfigManager config_mgr;

@@ -18,6 +18,7 @@ class Panel {
 public:
     Panel(const Config& config, QString socket, QString output);
     bool start();
+    void retune(const Config& config);
 
 private:
     struct Hit {

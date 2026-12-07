@@ -68,6 +68,10 @@ void IpcClient::readMessages() {
         if (message.value(QStringLiteral("type")).toString() == QStringLiteral("state")) {
             latest = message;
         } else if (message.contains(QStringLiteral("ok"))) {
+            if (!latest.isEmpty()) {
+                state_(latest);
+                latest = {};
+            }
             if (reply_) reply_(message);
             else if (!message.value(QStringLiteral("ok")).toBool())
                 qWarning() << "SilenWM IPC:" << message.value(QStringLiteral("error")).toString();

@@ -11,30 +11,24 @@
 namespace silenwm {
 namespace {
 namespace Metrics = ShellMetrics::Dock;
-const auto launcherKey = QStringLiteral("@launcher");
 
 QString label(const ApplicationEntry* app, const QVector<ShellWindow>& windows) {
     return app ? app->name : windows.isEmpty() ? QString() : windows.first().title;
-}
-
-QStringList configuredPins(const Config& config) {
-    QStringList result;
-    for (const auto& id : config.dock.pinned_apps) result.append(QString::fromStdString(id));
-    return result;
 }
 
 } // namespace
 
 Dock::Dock(const Config& config, QString socket, QString output)
     : theme_(config.appearance, config.animations.shell),
-      pins_(DockPins::statePath(config), configuredPins(config)), pinned_(pins_.items()),
       output_(std::move(output)),
       hoverFeedback_(theme_.animate, [this] { if (window_) window_->redraw(); }),
       ipc_(std::move(socket), [this](const QJsonObject& state) { update(state); }),
       menu_(theme_), panelHeight_(config.panel.visible && config.panel.position == PanelConfig::Position::Top
                                       ? config.panel.height : 0),
-      iconSize_(config.dock.icon_size), right_(config.dock.position == "right"),
-      autoHide_(config.dock.auto_hide), shown_(!autoHide_) {
+      iconSize_(config.dock.icon_size), itemHeight_(config.dock.icon_size + config.dock.spacing),
+      radius_(config.dock.radius), opacity_(config.dock.opacity), indicator_(QString::fromStdString(config.dock.indicator)),
+      localOnly_(config.dock.all_outputs), right_(config.dock.position == "right"),
+      autoHide_(config.dock.auto_hide), reserve_(config.dock.reserve), shown_(!autoHide_) {
     hide_.setSingleShot(true);
     hide_.setInterval(Metrics::hideDelay);
     QObject::connect(&hide_, &QTimer::timeout, &hide_, [this] {
@@ -50,74 +44,73 @@ Dock::Dock(const Config& config, QString socket, QString output)
     QObject::connect(&tooltipTimer_, &QTimer::timeout, &tooltipTimer_, [this] {
         if (hover_ >= 0 && hover_ < groups_.size()) {
             const auto& group = groups_.at(hover_);
-            showTooltip(group.key == launcherKey ? QStringLiteral("Application launcher") : label(group.app, group.windows), hover_);
+            showTooltip(label(group.app, group.windows), hover_);
         }
     });
 }
 
-bool Dock::start() {
-    const auto stateDir = QFileInfo(pins_.path()).absolutePath();
-    if (QDir().mkpath(stateDir) && pinWatcher_.addPath(stateDir)) {
-        QObject::connect(&pinWatcher_, &QFileSystemWatcher::directoryChanged, &pinWatcher_,
-                         [this](const QString&) { refreshPins(); });
-    }
+void Dock::retune(const Config& config) {
+    theme_ = ShellTheme(config.appearance, config.animations.shell);
+    hoverFeedback_.setEnabled(theme_.animate);
     rebuild();
+}
+
+bool Dock::start() {
     ipc_.start();
     return true;
 }
 
 void Dock::update(const QJsonObject& snapshot) {
     auto windows = runningWindows(snapshot);
+    if (localOnly_ && !output_.isEmpty())
+        erase_if(windows, [this](const auto& window) { return window.output != output_; });
     if (windows_ == windows && (window_ || groups_.isEmpty())) return;
     windows_ = std::move(windows);
     rebuild();
 }
 
-void Dock::refreshPins() {
-    auto next = pins_.items();
-    if (next == pinned_) return;
-    pinned_ = std::move(next);
-    rebuild();
-}
-
 void Dock::rebuild() {
     groups_.clear();
-    groups_.append({launcherKey, nullptr, ShellTheme::logo(), {}, false});
     auto add = [this](QString key, const ApplicationEntry* entry, const ShellWindow* window) {
         auto group = std::ranges::find(groups_, key, &Group::key);
         if (group == groups_.end()) {
             auto icon = entry ? Applications::icon(entry->icon) :
                 QIcon::fromTheme(window ? window->appId : QString());
             if (icon.isNull()) icon = QIcon::fromTheme(QStringLiteral("application-x-executable"));
-            groups_.append({std::move(key), entry, std::move(icon), {}, window == nullptr});
+            groups_.append({std::move(key), entry, std::move(icon), {}});
             group = std::prev(groups_.end());
         }
         if (window) group->windows.append(*window);
     };
-    for (const auto& pin : pinned_) {
-        if (const auto* app = apps_.byId(pin)) add(app->id.toCaseFolded(), app, nullptr);
-    }
     // Preserve group locations when focus changes while still tracking the focused window.
     auto ordered = windows_;
     std::ranges::sort(ordered, {}, &ShellWindow::id);
-    const int pinCount = static_cast<int>(groups_.size());
     for (const auto& window : ordered) {
         const auto* app = apps_.forWindow(window.appId);
         auto key = app ? app->id : window.appId;
         if (key.isEmpty()) key = QString::number(window.id);
         add(key.toCaseFolded(), app, &window);
     }
-    divider_ = pinCount > 1 && pinCount < groups_.size() ? pinCount : -1;
     hideTooltip();
     hover_ = -1;
     hoverFeedback_.setTarget({});
+    if (groups_.isEmpty()) {
+        hide_.stop();
+        menu_.dismiss();
+        ++surfaceGeneration_;
+        window_.reset();
+        size_ = {};
+        first_ = visible_ = 0;
+        shown_ = !autoHide_;
+        return;
+    }
     if (!window_) {
         const auto generation = ++surfaceGeneration_;
         const auto initialSize = QSize(shown_ ? Metrics::width : Metrics::handle,
-                                       Metrics::item + 2 * Metrics::padding);
+                                       itemHeight_ + 2 * Metrics::padding);
         window_ = std::make_unique<LayerWindow>(
             LayerWindow::Options{LayerWindow::Role::Dock, right_ ? Qt::RightEdge : Qt::LeftEdge, 0, output_, initialSize,
-                                  autoHide_ || groups_.size() == 1 ? 0 : Metrics::width},
+                                  autoHide_ || !reserve_ ? 0 : Metrics::width},
             LayerWindow::Callbacks{
                 [this](QPainter& p, QSize size) { paint(p, size); },
                 [this](QPointF p) { click(p, false); },
@@ -148,29 +141,23 @@ void Dock::rebuild() {
     window_->redraw();
 }
 
-int Dock::gapCount(int first, int count) const {
-    return divider_ > first && divider_ < first + count ? Metrics::separator : 0;
-}
-
 void Dock::resize() {
     if (!window_ || groups_.isEmpty()) return;
     const auto output = window_->outputSize();
     const int available = output.isEmpty() ? 400 : output.height() - panelHeight_;
-    const int room = std::max(Metrics::item, available - 2 * Metrics::padding);
+    const int room = std::max(itemHeight_, available - 2 * Metrics::padding);
     const int count = static_cast<int>(groups_.size());
-    if (count * Metrics::item + gapCount(0, count) <= room) first_ = 0;
+    if (count * itemHeight_ <= room) first_ = 0;
     first_ = std::clamp(first_, 0, count - 1);
-    visible_ = std::min(count - first_, room / Metrics::item);
-    if (visible_ * Metrics::item + gapCount(first_, visible_) > room) --visible_;
+    visible_ = std::min(count - first_, room / itemHeight_);
     window_->resize({shown_ ? Metrics::width : Metrics::handle,
-                    visible_ * Metrics::item + gapCount(first_, visible_) + 2 * Metrics::padding},
-                   autoHide_ || groups_.size() == 1 ? 0 : Metrics::width);
+                    visible_ * itemHeight_ + 2 * Metrics::padding},
+                   autoHide_ || !reserve_ ? 0 : Metrics::width);
 }
 
 QRect Dock::itemRect(int index) const {
-    const int offset = divider_ > first_ && index >= divider_ ? Metrics::separator : 0;
-    return {Metrics::padding, Metrics::padding + (index - first_) * Metrics::item + offset,
-            Metrics::width - 2 * Metrics::padding, Metrics::item};
+    return {Metrics::padding, Metrics::padding + (index - first_) * itemHeight_,
+            Metrics::width - 2 * Metrics::padding, itemHeight_};
 }
 
 int Dock::itemAt(QPointF point) const {
@@ -196,24 +183,23 @@ void Dock::paint(QPainter& painter, QSize size) {
     resize();
     painter.setRenderHint(QPainter::Antialiasing);
     painter.setPen(theme_.outline);
-    painter.setBrush(theme_.menu);
-    painter.drawRoundedRect(QRectF(-ShellMetrics::radius, .5, size.width() + ShellMetrics::radius - .5,
-                                  size.height() - 1.),
-                            ShellMetrics::radius, ShellMetrics::radius);
+    auto background = theme_.dock;
+    background.setAlphaF(opacity_ / 100.);
+    painter.setBrush(background);
+    painter.drawRoundedRect(QRectF(.5, .5, size.width() - 1., size.height() - 1.), radius_, radius_);
     if (size.width() < Metrics::width) return;
-    if (gapCount(first_, visible_)) {
-        const int y = itemRect(divider_).top() - Metrics::separator / 2;
-        painter.drawLine(13, y, Metrics::width - 13, y);
-    }
     for (int i = first_; i < first_ + visible_; ++i) {
         const auto rect = itemRect(i);
         const auto& group = groups_.at(i);
         const bool active = std::ranges::any_of(group.windows, &ShellWindow::focused);
         theme_.control(painter, rect.adjusted(0, 2, 0, -2), hoverFeedback_.amount(group.key), active);
-        const int icon = group.key == launcherKey ? 28 : iconSize_;
+        const int icon = iconSize_;
         const QRect area((Metrics::width - icon) / 2, rect.top() + (rect.height() - icon) / 2, icon, icon);
         painter.drawPixmap(area, group.icon.pixmap(area.size(), painter.device()->devicePixelRatio()));
-        if (!group.windows.isEmpty()) {
+        if (indicator_ == "line") {
+            painter.fillRect(QRect(right_ ? size.width() - 3 : 1, rect.y() + 6, 2,
+                std::max(1, rect.height() - 12)), active ? theme_.accent : theme_.muted);
+        } else if (indicator_ != "none") {
             const int marks = std::min(3, static_cast<int>(group.windows.size()));
             const int middle = rect.top() + rect.height() / 2;
             painter.setPen(Qt::NoPen);
@@ -280,18 +266,8 @@ void Dock::click(QPointF p, bool context) {
     hideTooltip();
     if (index < 0 || index >= groups_.size()) return;
     const auto& group = groups_.at(index);
-    if (group.key == launcherKey) {
-        if (!context) ipc_.send({{"command", "open_launcher"}});
-    } else if (context) {
-        contextMenu(group, p);
-    } else if (group.windows.isEmpty()) {
-        launch(group.app);
-    } else {
-        const auto focused = std::ranges::find(group.windows, true, &ShellWindow::focused);
-        const auto next = focused == group.windows.end() || std::next(focused) == group.windows.end()
-            ? group.windows.begin() : std::next(focused);
-        ipc_.send(windowCommand(QStringLiteral("focus_window"), next->id));
-    }
+    if (context || group.windows.size() > 1) contextMenu(group, p, context);
+    else ipc_.send(windowCommand(QStringLiteral("focus_window"), group.windows.first().id));
 }
 
 void Dock::closeWindow(QPointF p) {
@@ -306,30 +282,13 @@ void Dock::closeWindow(QPointF p) {
                             focused == windows.end() ? windows.first().id : focused->id));
 }
 
-void Dock::launch(const ApplicationEntry* app) {
-    if (app) Applications::launch(process_, *app);
-}
-
-void Dock::contextMenu(const Group& group, QPointF point) {
+void Dock::contextMenu(const Group& group, QPointF point, bool closeActions) {
     QVector<ShellMenu::Row> rows{{label(group.app, group.windows)}};
-    if (group.app) {
-        rows.append({QStringLiteral("Open application"), {}, [this, app = group.app] { launch(app); }});
-        rows.append({group.pinned ? QStringLiteral("Unpin from dock") : QStringLiteral("Pin to dock"),
-            {}, [this, id = group.app->id, pin = !group.pinned] {
-                if (pins_.setPinned(id, pin)) {
-                    refreshPins();
-                    menu_.dismiss();
-                } else {
-                    menu_.setRows({{QStringLiteral("Could not save dock pins")},
-                                   {QStringLiteral("Dismiss"), {}, [] {}}});
-                }
-            }, -1, {}, false});
-    }
     for (const auto& window : group.windows) {
         rows.append({window.title, QStringLiteral("Workspace %1").arg(window.workspace + 1), [this, id = window.id] {
             ipc_.send(windowCommand(QStringLiteral("focus_window"), id));
         }});
-        rows.append({QStringLiteral("Close %1").arg(window.title), {}, [this, id = window.id] {
+        if (closeActions) rows.append({QStringLiteral("Close %1").arg(window.title), {}, [this, id = window.id] {
             ipc_.send(windowCommand(QStringLiteral("close_window"), id));
         }});
     }

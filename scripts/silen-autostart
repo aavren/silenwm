@@ -10,6 +10,7 @@ import shutil
 import subprocess
 import sys
 import tomllib
+import time
 
 
 def config_dirs():
@@ -66,13 +67,35 @@ def plan(commands, disabled, roots, desktops):
     return enabled, entries
 
 
+def update_environment():
+    nested = os.environ.get("SILENWM_NESTED") != "0"
+    if nested and os.environ.get("SILENWM_PRIVATE_BUS") != "1":
+        return 0
+    update = shutil.which("dbus-update-activation-environment")
+    if not update:
+        print("D-Bus activation environment updater is unavailable.", file=sys.stderr)
+        return 1
+    # libwayland interprets even an empty WAYLAND_SOCKET as an inherited fd.
+    variables = ["WAYLAND_DISPLAY", "DISPLAY", "XDG_RUNTIME_DIR", "XDG_DATA_DIRS", "SILENWM_SOCKET",
+                 "SILENWM_CONFIG", "SILENWM_NESTED", "XDG_CURRENT_DESKTOP", "XDG_SESSION_DESKTOP",
+                 "XDG_SESSION_TYPE"]
+    assignments = [f"{key}={os.environ[key]}" for key in variables if key in os.environ]
+    if "DISPLAY" not in os.environ:
+        assignments.append("DISPLAY=")
+    runtime = os.environ.get("XDG_RUNTIME_DIR")
+    systemd = not nested and os.environ.get("SILENWM_PRIVATE_BUS") != "1" and runtime and (
+        Path(runtime) / "systemd/private").is_socket()
+    try:
+        result = subprocess.run([update, *(["--systemd"] if systemd else []), *assignments],
+                                check=False, timeout=5)
+        return result.returncode
+    except (OSError, subprocess.TimeoutExpired) as error:
+        print(f"Could not update the D-Bus activation environment: {error}", file=sys.stderr)
+        return 1
+
+
 def main():
     nested = os.environ.get("SILENWM_NESTED") != "0"
-    if (not nested or os.environ.get("SILENWM_PRIVATE_BUS") == "1") and shutil.which("dbus-update-activation-environment"):
-        variables = ["WAYLAND_DISPLAY", "DISPLAY", "SILENWM_SOCKET", "XDG_CURRENT_DESKTOP",
-                     "XDG_SESSION_DESKTOP", "XDG_SESSION_TYPE"]
-        subprocess.run(["dbus-update-activation-environment", *([] if nested else ["--systemd"]),
-                        *[key for key in variables if key in os.environ]], check=False)
     configured = os.environ.pop("SILENWM_STARTUP", None)
     if configured is not None:
         startup = json.loads(configured)
@@ -89,11 +112,21 @@ def main():
             startup = {}
     commands, entries = plan(startup.get("applications", []), startup.get("disabled", []),
                              [] if nested else config_dirs(), {"SilenWM"})
-    children = [subprocess.Popen(["/bin/sh", "-c", command]) for command in commands]
-    children += [subprocess.Popen(["gio", "launch", entry]) for entry in entries]
+    delays = startup.get("delays", {})
+    start = time.monotonic()
+    def delay(command):
+        seconds = delays.get(command, 0)
+        return min(max(seconds, 0), 300) if isinstance(seconds, int) else 0
+
+    children = [subprocess.Popen(["gio", "launch", entry]) for entry in entries]
+    for command in sorted(commands, key=delay):
+        time.sleep(max(0, start + delay(command) - time.monotonic()))
+        children.append(subprocess.Popen(["/bin/sh", "-c", command]))
     for child in children:
         child.wait()
 
 
 if __name__ == "__main__":
+    if sys.argv[1:] == ["--environment"]:
+        sys.exit(update_environment())
     main()

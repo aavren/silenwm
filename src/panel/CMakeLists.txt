@@ -1,8 +1,8 @@
-add_library(silenwm_panel_model STATIC model.cpp dock_pins.cpp)
+add_library(silenwm_panel_model STATIC model.cpp)
 target_link_libraries(silenwm_panel_model PUBLIC silenwm_shell)
 target_compile_options(silenwm_panel_model PRIVATE -Wall -Wextra)
 
-add_executable(silen-panel main.cpp background.cpp panel.cpp dock.cpp status.cpp tray.cpp system_menus.cpp
+add_executable(silen-panel main.cpp background.cpp notifications.cpp notifications.hpp panel.cpp dock.cpp status.cpp tray.cpp system_menus.cpp
     "${PROJECT_SOURCE_DIR}/include/silenwm/panel/status.hpp"
     "${PROJECT_SOURCE_DIR}/include/silenwm/panel/tray.hpp")
 set_target_properties(silen-panel PROPERTIES AUTOMOC ON RUNTIME_OUTPUT_DIRECTORY "${PROJECT_BINARY_DIR}")

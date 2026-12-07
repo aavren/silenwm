@@ -8,6 +8,7 @@
 #include <functional>
 
 class QLabel;
+class QListWidget;
 class QVBoxLayout;
 
 namespace silenwm {
@@ -33,10 +34,22 @@ private:
     void select(const QString& label, const QString& detail, const QString& section, const QString& key,
                 const QList<QPair<QString, QString>>& choices);
     void color(const QString& label, const QString& key);
-    void row(const QString& label, const QString& detail, QWidget* control = nullptr);
+    QWidget* row(const QString& label, const QString& detail, QWidget* control = nullptr);
+    void overview();
     void appearance();
+    void wallpaper();
+    void launcher();
+    void defaultApps();
+    void screenshots();
+    void session();
+    void notifications();
+    void themes();
+    void fontPicker(const QString& label, const QString& key, bool fixed = false);
+    void fontSizePicker(const QString& label, const QString& key);
+    void themePicker(const QString& label, const QString& key, bool cursor);
     void displays();
     void windowManagement();
+    void windowRules();
     void workspaces();
     void keyboard();
     void panel();
@@ -50,8 +63,11 @@ private:
     QWidget* content_ = nullptr;
     QVBoxLayout* page_ = nullptr;
     QLabel* status_ = nullptr;
+    QListWidget* navigation_ = nullptr;
     QWidget* pageContainer_ = nullptr;
-    int category_ = 0;
+    enum Category { Overview, Style, Wallpaper, Displays, Windows, Workspaces, PanelDock, Launcher, DefaultApps,
+        Keyboard, Pointer, Screenshots, Audio, Network, Bluetooth, Notifications, Startup, Session, About };
+    int category_ = Overview;
     QList<std::function<void()>> bindings_;
     std::function<void()> livePage_;
     QJsonObject themed_;

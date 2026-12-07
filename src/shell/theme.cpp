@@ -31,9 +31,14 @@ QSize ShellMetrics::Launcher::contentSize(int resultCount, bool error) {
 
 ShellTheme::ShellTheme(const AppearanceConfig& config, bool animate)
     : background(opaque(config.background)), surface(opaque(config.surface)),
+      panel(opaque(config.panel_background)), dock(opaque(config.dock_background)),
+      settings(opaque(config.settings_background)), secondary(opaque(config.elevated)),
+      menu(opaque(config.menu_background)), hover(opaque(config.hover)), selected(opaque(config.selected)),
+      separator(opaque(config.separator)),
       outline(opaque(config.unfocused_border)), focus(opaque(config.focused_border)),
       accent(opaque(config.accent)), text(opaque(config.primary_text)), muted(opaque(config.secondary_text)),
-      animate(animate), fontFamily(QString::fromStdString(config.font_family)), fontSize(config.font_size) {
+      animate(animate), fontFamily(QString::fromStdString(config.font_family)),
+      monospace(QString::fromStdString(config.monospace)), fontSize(config.font_size) {
     static const bool resources = [] { loadThemeResources(); return true; }();
     (void)resources;
 }
@@ -58,6 +63,7 @@ QString ShellTheme::widgetStyle() const {
         QListWidget, QLineEdit, QComboBox, QSpinBox, QDoubleSpinBox, QKeySequenceEdit {
             background: %5; border: 1px solid %6; border-radius: 2px; padding: 5px;
         }
+        QKeySequenceEdit QLineEdit { font-family: "%10"; }
         QListWidget::item { padding: 8px; }
         QListWidget::item:selected, QComboBox QAbstractItemView::item:selected { background: %7; color: %2; }
         QListWidget::item:hover, QPushButton:hover { background: %8; }
@@ -70,8 +76,9 @@ QString ShellTheme::widgetStyle() const {
             border-color: %9;
         }
         QScrollArea { border: none; }
-    )").arg(surface.name(), text.name(), muted.name(), separator.name(), secondary.name(),
-            outline.name(), selected.name(), hover.name(), accent.name());
+    )").arg(settings.name(), text.name(), muted.name(), separator.name(), secondary.name(),
+            outline.name(), selected.name(), hover.name(), accent.name(),
+            QString(monospace).remove('"').remove(';').remove('{').remove('}').remove('\\'));
 }
 
 void ShellTheme::frame(QPainter& painter, QRectF bounds) const {
@@ -106,6 +113,14 @@ HoverFeedback::HoverFeedback(bool enabled, std::function<void()> redraw)
         progress_ = value.toReal();
         redraw_();
     });
+}
+
+void HoverFeedback::setEnabled(bool enabled) {
+    if (enabled_ == enabled) return;
+    enabled_ = enabled;
+    animation_.stop();
+    progress_ = 1.;
+    redraw_();
 }
 
 void HoverFeedback::setTarget(QString target) {

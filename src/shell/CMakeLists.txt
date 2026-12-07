@@ -30,7 +30,7 @@ add_custom_command(
     COMMAND "${WAYLAND_SCANNER}" private-code "${XDG_OUTPUT_XML}" "${output_code}"
     DEPENDS "${XDG_OUTPUT_XML}" VERBATIM)
 
-add_library(silenwm_shell STATIC layer_window.cpp applications.cpp theme.cpp menu.cpp ipc_client.cpp windows.cpp wallpaper.cpp network.cpp
+add_library(silenwm_shell STATIC layer_window.cpp applications.cpp theme.cpp menu.cpp ipc_client.cpp windows.cpp wallpaper.cpp network.cpp audio.cpp
     "${layer_header}" "${layer_code}" "${xdg_code}" "${output_header}" "${output_code}")
 qt_add_resources(silenwm_shell silen_assets PREFIX /assets BASE "${PROJECT_SOURCE_DIR}/assets"
     FILES "${PROJECT_SOURCE_DIR}/assets/silen-settings.svg")
@@ -43,4 +43,17 @@ if(BUILD_TESTING)
     add_executable(silenwm-applications-test "${PROJECT_SOURCE_DIR}/tests/applications.cpp")
     target_link_libraries(silenwm-applications-test PRIVATE silenwm_shell)
     add_test(NAME applications COMMAND silenwm-applications-test)
+    if(SILENWM_BUILD_COMPOSITOR)
+        find_file(SCREENCOPY_XML wlr-screencopy-unstable-v1.xml
+            HINTS "${WLR_PROTOCOLS_DIR}/unstable" REQUIRED)
+        add_custom_command(OUTPUT screencopy-client.h screencopy-client.c
+            COMMAND "${WAYLAND_SCANNER}" client-header "${SCREENCOPY_XML}" screencopy-client.h
+            COMMAND "${WAYLAND_SCANNER}" private-code "${SCREENCOPY_XML}" screencopy-client.c
+            DEPENDS "${SCREENCOPY_XML}" VERBATIM)
+        add_executable(silenwm-screencopy-test "${PROJECT_SOURCE_DIR}/tests/screencopy.cpp"
+            screencopy-client.h screencopy-client.c)
+        target_include_directories(silenwm-screencopy-test PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
+        target_link_libraries(silenwm-screencopy-test PRIVATE PkgConfig::WAYLAND_CLIENT)
+        set_target_properties(silenwm-screencopy-test PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${PROJECT_BINARY_DIR}")
+    endif()
 endif()

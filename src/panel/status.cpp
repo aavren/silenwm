@@ -3,7 +3,8 @@
 #include <QDBusConnection>
 #include <QDBusMessage>
 #include <QDBusPendingReply>
-#include <QRegularExpression>
+#include <QJsonArray>
+#include <QJsonDocument>
 #include <QStandardPaths>
 #include <cmath>
 
@@ -13,7 +14,6 @@ namespace {
 const auto manager = QStringLiteral("org.freedesktop.NetworkManager");
 const auto managerPath = QStringLiteral("/org/freedesktop/NetworkManager");
 const auto properties = QStringLiteral("org.freedesktop.DBus.Properties");
-const auto defaultSink = QStringLiteral("@DEFAULT_SINK@");
 const auto upower = QStringLiteral("org.freedesktop.UPower");
 const auto batteryPath = QStringLiteral("/org/freedesktop/UPower/devices/DisplayDevice");
 const auto batteryInterface = QStringLiteral("org.freedesktop.UPower.Device");
@@ -41,17 +41,14 @@ PanelStatus::PanelStatus(QObject* parent)
 
     auto env = QProcessEnvironment::systemEnvironment();
     env.insert(QStringLiteral("LC_ALL"), QStringLiteral("C"));
-    for (auto* process : {&subscription_, &volume_, &mute_}) {
+    for (auto* process : {&subscription_, &audioQuery_}) {
         process->setProcessEnvironment(env);
         process->setStandardErrorFile(QProcess::nullDevice());
     }
 
     audioRefresh_.setSingleShot(true);
     audioRefresh_.setInterval(100);
-    connect(&audioRefresh_, &QTimer::timeout, this, [this] {
-        queryAudio();
-        emit audioDevicesChanged();
-    });
+    connect(&audioRefresh_, &QTimer::timeout, this, &PanelStatus::queryAudio);
     audioReconnect_.setSingleShot(true);
     audioReconnect_.setInterval(8000);
     connect(&audioReconnect_, &QTimer::timeout, this, &PanelStatus::startSubscribe);
@@ -59,47 +56,68 @@ PanelStatus::PanelStatus(QObject* parent)
         while (subscription_.canReadLine()) {
             const auto line = subscription_.readLine();
             if (line.contains("on sink #") || line.contains("on source #") ||
-                line.contains("on card #") || line.contains("on server #")) audioRefresh_.start();
+                line.contains("on card #") || line.contains("on server #")) {
+                audioDirty_ = true;
+                audioRefresh_.start();
+            }
         }
     });
     const auto unavailable = [this] {
-        volumePercent_.reset();
-        muted_.reset();
+        audio_.reset();
+        audioDirty_ = true;
         emit changed();
+        emit audioDevicesChanged();
         audioReconnect_.start();
     };
     connect(&subscription_, &QProcess::finished, this, unavailable);
     connect(&subscription_, &QProcess::errorOccurred, this, [unavailable](QProcess::ProcessError error) {
         if (error == QProcess::FailedToStart) unavailable();
     });
-    connect(&volume_, &QProcess::finished, this, [this](int code, QProcess::ExitStatus exit) {
-        volumePercent_.reset();
-        const auto text = QString::fromUtf8(volume_.readAllStandardOutput());
-        if (code == 0 && exit == QProcess::NormalExit) {
-            static const QRegularExpression percent(QStringLiteral("(\\d+)%"));
-            auto matches = percent.globalMatch(text);
-            int total = 0;
-            int channels = 0;
-            while (matches.hasNext()) {
-                total += matches.next().captured(1).toInt();
-                ++channels;
+    audioTimeout_.setSingleShot(true);
+    audioTimeout_.setInterval(5000);
+    connect(&audioTimeout_, &QTimer::timeout, &audioQuery_, &QProcess::kill);
+    const auto finish = [this](bool ok) {
+        audioTimeout_.stop();
+        const auto bytes = audioQuery_.readAllStandardOutput();
+        if (ok && audioQuery_.arguments().last() == "get-default-sink") {
+            defaultSink_ = QString::fromUtf8(bytes).trimmed();
+            if (!defaultSink_.isEmpty() && !audioDirty_) {
+                audioQuery_.start(pactl_, {"--format=json", "list", "sinks"});
+                audioTimeout_.start();
+                return;
             }
-            if (channels > 0) volumePercent_ = total / channels;
         }
-        emit changed();
+        if (audioDirty_) {
+            if (!audioRefresh_.isActive()) audioRefresh_.start();
+            return;
+        }
+        std::optional<AudioLevel> next;
+        if (ok && audioQuery_.arguments().last() == "sinks") {
+            const auto sinks = QJsonDocument::fromJson(bytes).array();
+            for (const auto& entry : sinks) {
+                const auto sink = entry.toObject();
+                if (sink.value("name").toString() == defaultSink_) {
+                    next = audioLevel(sink);
+                    break;
+                }
+            }
+        }
+        if (next != audio_) {
+            audio_ = next;
+            emit changed();
+        }
+        emit audioDevicesChanged();
+    };
+    connect(&audioQuery_, &QProcess::finished, this, [finish](int code, QProcess::ExitStatus exit) {
+        finish(code == 0 && exit == QProcess::NormalExit);
     });
-    connect(&mute_, &QProcess::finished, this, [this](int code, QProcess::ExitStatus exit) {
-        muted_.reset();
-        const auto value = mute_.readAllStandardOutput().trimmed();
-        if (code == 0 && exit == QProcess::NormalExit && (value == "Mute: yes" || value == "Mute: no")) {
-            muted_ = value == "Mute: yes";
-        }
-        emit changed();
+    connect(&audioQuery_, &QProcess::errorOccurred, this, [finish](QProcess::ProcessError error) {
+        if (error == QProcess::FailedToStart) finish(false);
     });
 }
 
 PanelStatus::~PanelStatus() {
-    for (auto* process : {&subscription_, &volume_, &mute_}) {
+    for (auto* process : {&subscription_, &audioQuery_}) {
         disconnect(process, nullptr, this, nullptr);
         if (process->state() != QProcess::NotRunning) {
             process->kill();
@@ -199,11 +217,6 @@ void PanelStatus::updateBattery() {
     emit changed();
 }
 
-std::optional<PanelStatus::Audio> PanelStatus::audio() const {
-    if (volumePercent_ && muted_) return Audio{*volumePercent_, *muted_};
-    return std::nullopt;
-}
-
 void PanelStatus::startSubscribe() {
     if (pactl_.isEmpty() || subscription_.state() != QProcess::NotRunning) return;
     subscription_.start(pactl_, {QStringLiteral("subscribe")});
@@ -211,9 +224,10 @@ void PanelStatus::startSubscribe() {
 }
 
 void PanelStatus::queryAudio() {
-    if (pactl_.isEmpty()) return;
-    if (volume_.state() == QProcess::NotRunning) volume_.start(pactl_, {QStringLiteral("get-sink-volume"), defaultSink});
-    if (mute_.state() == QProcess::NotRunning) mute_.start(pactl_, {QStringLiteral("get-sink-mute"), defaultSink});
+    if (pactl_.isEmpty() || audioQuery_.state() != QProcess::NotRunning) return;
+    audioDirty_ = false;
+    audioQuery_.start(pactl_, {"get-default-sink"});
+    audioTimeout_.start();
 }
 
 }  // namespace silenwm

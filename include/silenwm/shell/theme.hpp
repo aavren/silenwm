@@ -79,6 +79,9 @@ struct ShellTheme {
 
     QColor background;
     QColor surface;
+    QColor panel;
+    QColor dock;
+    QColor settings;
     QColor secondary{"#111214"};
     QColor menu{"#17191B"};
     QColor hover{"#202225"};
@@ -92,6 +95,7 @@ struct ShellTheme {
     QColor muted;
     bool animate;
     QString fontFamily;
+    QString monospace;
     int fontSize;
 
     QFont font(Text role) const;
@@ -106,6 +110,7 @@ class HoverFeedback {
 public:
     HoverFeedback(bool enabled, std::function<void()> redraw);
     void setTarget(QString target);
+    void setEnabled(bool enabled);
     qreal amount(const QString& target) const;
 
 private:

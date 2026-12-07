@@ -9,6 +9,18 @@ manifest="$build/install_manifest.txt"
     exit 2
 }
 
+if [[ $action == preflight ]]; then
+    target=$(realpath -m -- "$prefix")
+    while [[ ! -e $target && $target != / ]]; do target=$(dirname -- "$target"); done
+    if command -v findmnt >/dev/null; then
+        options=$(findmnt -rn -o OPTIONS --target "$target" || true)
+        if [[ ",$options," == *,ro,* ]]; then
+            printf 'The installation prefix %s is read-only. Use an isolated writable prefix or DESTDIR.\n' "$prefix" >&2
+            exit 1
+        fi
+    fi
+    exit 0
+fi
 if [[ -n ${DESTDIR:-} ]]; then
     case $action in
         install) cmake --install "$build" --prefix "$prefix" ;;
@@ -39,4 +51,15 @@ while IFS= read -r path || [[ -n $path ]]; do
     "${privileged[@]}" install -D -m "$mode" -- "$stage$path" "$path"
 done < "$manifest"
 "${privileged[@]}" install -D -m 0644 -- "$manifest" "$system_manifest"
-printf 'Installed SilenWM under %s. Select SilenWM at your next login.\n' "$prefix"
+for executable in silenwm silenctl silen-panel silen-launcher silen-settings silen-session silen-autostart; do
+    if [[ ! -x $prefix/bin/$executable ]]; then
+        printf 'Installed executable could not be verified: %s\n' "$prefix/bin/$executable" >&2
+        exit 1
+    fi
+done
+if [[ ! -r $prefix/share/wayland-sessions/silenwm.desktop || ! -r $prefix/share/applications/silen-settings.desktop ||
+      ! -r $prefix/share/xdg-desktop-portal/silenwm-portals.conf || ! -r $prefix/share/silenwm/silenwm.toml ]]; then
+    printf '%s\n' 'Installed desktop entries, portal routing or session resources could not be verified.' >&2
+    exit 1
+fi
+printf 'Installed %s under %s. Select SilenWM at your next login.\n' "$("$prefix/bin/silenwm" --version)" "$prefix"

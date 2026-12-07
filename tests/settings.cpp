@@ -59,6 +59,12 @@ int main(int argc, char** argv) {
     require(stat(config.c_str(), &before) == 0, "stat original");
     std::string error;
     if (!update_settings(manager, changes, error)) throw std::runtime_error(error);
+    require(manager.get().valid, "live edits retain valid configuration");
+    Config snapshot;
+    require(decode_settings_snapshot(settings_values(manager.get()), snapshot) &&
+            snapshot.valid && snapshot.layout.inner_gap == 17 &&
+            snapshot.appearance.wallpaper == imagePath.toStdString(),
+            "shell decodes the compositor's accepted snapshot without reopening TOML");
     require(stat(config.c_str(), &after) == 0 && before.st_ino != after.st_ino, "replace config atomically");
     require((after.st_mode & 0777) == 0600, "user-only config permissions");
     const auto file = toml::parse_file(config.string());
@@ -69,12 +75,20 @@ int main(int argc, char** argv) {
     require(resumed.get().appearance.wallpaper == imagePath.toStdString(), "persist wallpaper selection");
     require(resumed.get().layout.inner_gap == 17, "persist integer settings");
     require(resumed.get().startup.disabled == std::vector<std::string>{"command"}, "persist startup selection");
+    require(resumed.get().keybindings.terminal_command == "auto", "fresh configuration detects a terminal");
 
     changes = Json::Value(Json::objectValue);
     changes["layout"]["inner_gap"] = -1;
     require(!update_settings(manager, changes, error), "reject invalid range");
     require(stat(config.c_str(), &before) == 0 && before.st_ino == after.st_ino, "failed writes leave the config");
     require(manager.get().layout.inner_gap == 17, "failed update leaves runtime values");
+    changes = Json::Value(Json::objectValue);
+    changes["keybindings"]["terminal_command"] = "kitty --config custom";
+    require(!update_settings(manager, changes, error), "terminal picker only accepts registered emulators");
+    changes["keybindings"]["terminal_command"] = "kitty";
+    require(update_settings(manager, changes, error) && manager.get().keybindings.terminal_command == "kitty",
+            "terminal selection persists through settings IPC");
+    changes = Json::Value(Json::objectValue);
     changes = Json::Value(Json::objectValue);
     changes["keybindings"]["launcher"] = "Meta+Q";
     require(!update_settings(manager, changes, error) && error.find("conflict") != std::string::npos,
@@ -98,6 +112,27 @@ int main(int argc, char** argv) {
     require(readWallpaper(imagePath, {4096, 4096}).isNull(), "missing image returns the fallback");
     require(settings_values(manager.get())["appearance"]["wallpaper"].asString() == imagePath.toStdString(),
             "a temporarily missing image does not erase the selection");
+    changes = Json::Value(Json::objectValue);
+    changes["appearance"]["panel_background"] = "#141618";
+    changes["appearance"]["cursor_size"] = 36;
+    changes["window_rules"]["rules"][0]["match"] = "app_id";
+    changes["window_rules"]["rules"][0]["pattern"] = "org.example.App";
+    changes["window_rules"]["rules"][0]["placement"] = "floating";
+    changes["window_rules"]["rules"][0]["workspace"] = 2;
+    changes["screenshots"]["save"] = true;
+    require(update_settings(manager, changes, error), "persist style, screenshot preferences and window rules");
+    require(manager.get().appearance.panel_background.to_hex() == "#141618", "apply style immediately");
+    require(manager.get().appearance.cursor_size == 36, "apply cursor size in configuration");
+    require(manager.get().window_rules.at(0).workspace == 2, "retain typed window rules");
+    require(manager.get().screenshots.save, "retain screenshot export preferences");
+    require(manager.get().keybindings.screenshot == "Super+Shift+S", "register default screenshot binding");
+    require(manager.get().keybindings.launcher_command == "nocturne-launcher", "use official default launcher");
+    changes = Json::Value(Json::objectValue);
+    changes["keybindings"]["launcher"] = "Shift+Meta+S";
+    require(!update_settings(manager, changes, error), "detect a conflict with the screenshot shortcut");
+    changes["keybindings"].clear();
+    changes.removeMember("keybindings");
+    changes["appearance"]["wallpaper"] = "";
     const auto away = config.string() + ".real";
     std::filesystem::rename(config, away);
     std::filesystem::create_symlink(config.filename(), config);

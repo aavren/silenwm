@@ -3,27 +3,30 @@ set -euo pipefail
 
 here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 mode=${1:-check}
-[[ $mode == check || $mode == check-build || $mode == install || $mode == plan ]] || exit 2
+[[ $mode == check || $mode == check-build || $mode == install || $mode == plan || $mode == dry-run ]] || exit 2
 os_release=${SILENWM_OS_RELEASE:-/etc/os-release}
 if [[ $mode == install && $os_release != /etc/os-release ]]; then
     printf '%s\n' 'Package installation requires the host /etc/os-release.' >&2
     exit 2
 fi
-# os-release is shell-compatible. Only source the system file.
+source "$here/managers.sh"
+# Read metadata without executing the release file.
 read_os() {
     awk -v key="$1" 'index($0, key "=") == 1 {sub(/^[^=]*=/, ""); gsub(/"/, ""); print; exit}' "$os_release"
 }
 family=unknown
 for id in $(read_os ID) $(read_os ID_LIKE); do
-    case $id in
-        fedora|rhel|centos) family=fedora; column=2; manager=dnf; command -v dnf5 >/dev/null && manager=dnf5; break ;;
-        arch|manjaro) family=arch; column=3; manager=pacman; break ;;
-        debian|ubuntu) family=debian; column=4; manager=apt-get; break ;;
-        suse|opensuse*) family=suse; column=5; manager=zypper; break ;;
-        void) family=void; column=6; manager=xbps-install; break ;;
-    esac
+    if select_manager "$id"; then break; fi
 done
-printf 'Distribution: %s (%s, package manager: %s)\n' "$(read_os ID)" "$family" "${manager:-unavailable}"
+if [[ $family == unknown && $mode != plan ]]; then
+    for entry in 'fedora:dnf5' 'fedora:dnf' 'debian:apt-get' 'arch:pacman' 'suse:zypper' \
+                 'void:xbps-install' 'alpine:apk' 'gentoo:emerge' 'nixos:nix'; do
+        if command -v "${entry#*:}" >/dev/null; then select_manager "${entry%:*}"; break; fi
+    done
+fi
+printf 'Distribution: %s %s (%s, package manager: %s, %s, %s)\n' \
+    "$(read_os ID)" "$(read_os VERSION_ID)" "$family" "${manager:-unavailable}" \
+    "$(uname -m)" "$(getconf GNU_LIBC_VERSION 2>/dev/null || printf 'non-glibc or unknown')"
 if [[ $mode == plan ]]; then
     [[ $family != unknown ]] || exit 1
     awk -v col="$column" '!/^#/ && NF {print $1, $col}' "$here/packages.tsv"
@@ -66,6 +69,15 @@ has_qt_plugin() {
     done
     return 1
 }
+has_data_file() {
+    local directory
+    local paths="${XDG_DATA_HOME:-$HOME/.local/share}:${XDG_DATA_DIRS:-/usr/local/share:/usr/share}"
+    local IFS=:
+    for directory in $paths; do
+        [[ -r $directory/$1 ]] && return 0
+    done
+    return 1
+}
 need cc has_cc
 need cxx has_cxx
 has_cmake() {
@@ -77,6 +89,8 @@ need cmake has_cmake
 need ninja command -v ninja
 need pkgconfig command -v pkg-config
 need wlroots has_wlroots
+need zlib has_module zlib
+need drm has_module libdrm
 need wayland has_module 'wayland-client >= 1.22' wayland-server wayland-scanner
 need protocols has_protocol wayland-protocols stable/xdg-shell/xdg-shell.xml
 need wlr-protocols has_protocol wlr-protocols unstable/wlr-layer-shell-unstable-v1.xml
@@ -88,10 +102,27 @@ if [[ $mode != check-build ]]; then
     need qt-wayland has_qt_plugin platforms 'libqwayland*.so'
     need xwayland command -v Xwayland
     need qt-images has_qt_plugin imageformats 'libqwebp.so'
+    need dbus-env command -v dbus-update-activation-environment
+    need portal has_data_file dbus-1/services/org.freedesktop.portal.Desktop.service
+    need portal-gtk has_data_file xdg-desktop-portal/portals/gtk.portal
+    need portal-wlr has_data_file xdg-desktop-portal/portals/wlr.portal
+    need pipewire command -v pipewire
+    need wireplumber command -v wireplumber
+    need slurp command -v slurp
+    need pactl command -v pactl
+    if ! "$here/../nocturne.sh" find "${SILENWM_PREFIX:-/usr}" >/dev/null; then
+        printf '%s\n' 'Nocturne is missing. Checking its pinned build prerequisites.'
+        need git command -v git
+        need lock command -v flock
+        need cargo command -v cargo
+        need rustc command -v rustc
+        need gtk3 has_module 'gtk+-3.0 >= 3.24'
+    fi
 fi
 need jsoncpp has_module jsoncpp
 need tomlplusplus has_module tomlplusplus
 need gio command -v gio
+need gio-devel has_module gio-2.0
 need python python3 -c "import tomllib"
 
 if (( ${#missing[@]} == 0 )); then
@@ -103,40 +134,52 @@ if (( ${#missing[@]} == 0 )); then
     exit
 fi
 printf 'Missing capabilities: %s\n' "${missing[*]}" >&2
-[[ $mode == install ]] || exit 1
+[[ $mode == install || $mode == dry-run ]] || exit 1
 if [[ $family == unknown ]] || ! command -v "$manager" >/dev/null; then
     printf '%s\n' 'No supported package manager was detected. See docs/dependencies.md for manual setup.' >&2
     exit 1
 fi
+if [[ $family == nix ]]; then
+    printf '%s\n' 'Use the isolated Nix environment in docs/dependencies.md.' >&2
+    exit 1
+fi
+manager_args=()
+version=$(read_os VERSION_ID)
+# Some Fedora derivatives supply os-release but no distribution-release RPM.
+if [[ $family == fedora && $(read_os ID) != fedora && " $(read_os ID_LIKE) " == *' fedora '* &&
+      $version =~ ^[0-9]+$ ]]; then
+    manager_args+=(--releasever="$version")
+fi
 packages=()
 for name in "${missing[@]}"; do
     package=$(awk -v key="$name" -v col="$column" '$1 == key {print $col; exit}' "$here/packages.tsv")
-    if [[ -z $package || $package == - ]]; then
-        printf 'No package mapping for %s on %s. See docs/dependencies.md.\n' "$name" "$family" >&2
+    if [[ -z $package || $package == - ]] ||
+       { [[ $name == wlroots ]] && ! compatible_wlroots_provider; }; then
+        printf 'No safe automatic provider for %s on %s. See docs/dependencies.md.\n' "$name" "$family" >&2
         exit 1
     fi
-    packages+=("$package")
+    if [[ $mode == install ]]; then
+        IFS='|' read -ra alternatives <<<"$package"
+        resolved=
+        for candidate in "${alternatives[@]}"; do
+            if package_exists "$candidate"; then resolved=$candidate; break; fi
+        done
+        if [[ -z $resolved ]]; then
+            printf 'Could not resolve %s (%s) in the configured repositories.\n' "$name" "$package" >&2
+            exit 1
+        fi
+        package=$resolved
+    else
+        package=${package%%|*}
+    fi
+    if [[ " ${packages[*]} " != *" $package "* ]]; then packages+=("$package"); fi
 done
-# Versioned providers are needed so a transaction never changes the host wlroots ABI.
-if [[ " ${missing[*]} " == *' wlroots '* ]]; then
-    case $family in
-        fedora) "$manager" repoquery --whatprovides 'pkgconfig(wlroots-0.20)' | grep '^wlroots' >/dev/null ;;
-        arch) pacman -Si wlroots0.20 >/dev/null ;;
-        debian) apt-cache show libwlroots-0.20-dev >/dev/null ;;
-        *) false ;;
-    esac || {
-        printf '%s\n' 'No verified wlroots 0.20 provider was found. See docs/dependencies.md for the isolated build option.' >&2
-        exit 1
-    }
-fi
-case $family in
-    arch) transaction=(-S --needed) ;;
-    *) transaction=(install); [[ $family != void ]] || transaction=() ;;
-esac
+build_transaction
 printf 'Proposed package transaction: '
-printf '%q ' "$manager" "${transaction[@]}" "${packages[@]}"
+printf '%q ' "$manager" "${manager_args[@]}" "${transaction[@]}" "${packages[@]}"
 printf '\n'
-if ! sudo "$manager" "${transaction[@]}" "${packages[@]}"; then
+[[ $mode == dry-run ]] && exit 0
+if ! sudo "$manager" "${manager_args[@]}" "${transaction[@]}" "${packages[@]}"; then
     printf '%s\n' 'Package installation failed. Check authorization, connectivity and enabled repositories.' >&2
     exit 1
 fi

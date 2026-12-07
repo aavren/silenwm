@@ -14,7 +14,7 @@ namespace silenwm {
 
 class LayerWindow {
 public:
-    enum class Role { Panel, Launcher, Dock, Menu, Tooltip, Background };
+    enum class Role { Panel, Launcher, Dock, Menu, Tooltip, Background, Notification, Identify };
 
     struct Options {
         Role role = Role::Panel;

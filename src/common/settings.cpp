@@ -1,11 +1,13 @@
 #include "silenwm/common/settings.hpp"
 #include "silenwm/common/config.hpp"
+#include "silenwm/common/terminal.hpp"
 
 #include <algorithm>
 #include <cmath>
 #include <cstdlib>
 #include <set>
 #include <stdexcept>
+#include <variant>
 #include <sys/file.h>
 #include <fcntl.h>
 #include <unistd.h>
@@ -70,9 +72,14 @@ bool valid(std::string_view group, std::string_view key, const Json::Value& valu
             }
             return true;
         }
-        if (key == "font_family") return simple_string(value, 128) && !value.asString().empty();
+        if (key == "font_family" || key == "monospace") return simple_string(value, 128) && !value.asString().empty();
+        if (key == "icon_theme" || key == "cursor_theme") return simple_string(value, 128) &&
+            value.asString().find('/') == std::string::npos;
+        if (key == "cursor_size") return value.isInt() && bounded(value, 12, 96);
+        if (key == "panel_font_size" || key == "settings_font_size")
+            return value.isInt() && (value.asInt() == 0 || bounded(value, 9, 24));
         if (key == "font_size") return value.isInt() && bounded(value, 9, 20);
-        if (key == "border_width") return value.isInt() && bounded(value, 0, 32);
+        if (key == "border_width" || key == "inactive_border_width") return value.isInt() && bounded(value, 0, 32);
         return simple_string(value, 9) && Color::try_from_hex(value.asString()).has_value();
     }
     if (group == "layout") {
@@ -82,37 +89,88 @@ bool valid(std::string_view group, std::string_view key, const Json::Value& valu
     }
     if (group == "mouse") {
         if (key == "sensitivity") return bounded(value, -1, 1);
+        if (key == "scroll_method") return one_of(value, {"default", "edge", "two-finger", "button", "none"});
         if (key == "acceleration_profile") return one_of(value, {"default", "adaptive", "flat"});
         return baseline.isBool() && value.isBool();
     }
     if (group == "workspaces") {
+        if (key == "wrap") return value.isBool();
         if (key == "count" || key == "default_workspace") return value.isInt() && bounded(value, 1, 32);
         if (key != "names" || !value.isArray() || value.size() > 32) return false;
         return std::ranges::all_of(value, [](const auto& name) { return simple_string(name, 96); });
     }
-    if (group == "window_management") return (key == "focus_follows_mouse" || key == "center_floating") && value.isBool();
+    if (group == "window_management") {
+        if (key == "floating_width" || key == "floating_height") return value.isInt() && bounded(value, 0, 16384);
+        if (key == "snap_distance") return value.isInt() && bounded(value, 0, 64);
+        return (key == "focus_follows_mouse" || key == "center_floating" || key == "focus_wrap") && value.isBool();
+    }
+    if (group == "window_rules") {
+        if (key != "rules" || !value.isArray() || value.size() > 48) return false;
+        for (const auto& rule : value) {
+            if (!rule.isObject() || !one_of(rule["match"], {"app_id", "class", "title"}) ||
+                !simple_string(rule["pattern"], 160) || rule["pattern"].asString().empty()) return false;
+            for (const auto& field : rule.getMemberNames()) {
+                const auto& item = rule[field];
+                if (field == "match" || field == "pattern") continue;
+                if (field == "placement" && one_of(item, {"default", "floating", "tiled"})) continue;
+                if (field == "output" && simple_string(item, 128)) continue;
+                if (field == "workspace" && item.isInt() && bounded(item, 0, 32)) continue;
+                if ((field == "width" || field == "height") && item.isInt() && bounded(item, 0, 16384)) continue;
+                if ((field == "x" || field == "y") && item.isInt() && bounded(item, -32768, 32767)) continue;
+                if ((field == "fullscreen" || field == "ignore_focus") && item.isBool()) continue;
+                return false;
+            }
+        }
+        return true;
+    }
+    if (group == "notifications") {
+        if (key == "visible" || key == "do_not_disturb") return value.isBool();
+        if (key == "timeout") return value.isInt() && bounded(value, 1000, 30000);
+        return key == "position" && one_of(value, {"top-left", "top-right", "bottom-left", "bottom-right"});
+    }
+    if (group == "screenshots") {
+        if (key == "clipboard" || key == "save" || key == "notification" || key == "sound") return value.isBool();
+        if (key == "directory") return simple_string(value) &&
+            (value.asString().empty() || std::filesystem::path(value.asString()).is_absolute());
+        return key == "filename" && simple_string(value, 96) && !value.asString().empty() &&
+            value.asString().find_first_of("/\\\r\n") == std::string::npos;
+    }
     if (group == "animations") {
         if (key == "duration") return value.isInt() && bounded(value, 0, 2000);
         return (key == "enabled" || key == "shell") && value.isBool();
     }
     if (group == "panel") {
+        if (key == "opacity") return value.isInt() && bounded(value, 25, 100);
         if (key == "height") return value.isInt() && bounded(value, 16, 80);
-        if (key == "clock_format") return simple_string(value, 32) && !value.asString().empty();
-        if (key == "workspace_style") return one_of(value, {"filled", "underline"});
+        if (key == "clock_format" || key == "date_format") return simple_string(value, 32) && !value.asString().empty();
+        if (key == "workspace_style") return one_of(value, {"filled", "underline", "dots", "rectangles", "names"});
         if (key == "position") return one_of(value, {"top", "bottom", "left", "right"});
         if (key != "modules") return baseline.isBool() && key != "auto_hide" && value.isBool();
     }
     if (group == "dock") {
         if (key == "position") return one_of(value, {"left", "right"});
         if (key == "icon_size") return value.isInt() && bounded(value, 16, 40);
+        if (key == "opacity") return value.isInt() && bounded(value, 25, 100);
+        if (key == "radius") return value.isInt() && bounded(value, 0, 12);
+        if (key == "spacing") return value.isInt() && bounded(value, 4, 24);
+        if (key == "indicator") return one_of(value, {"dots", "line", "none"});
         if (key != "pinned_apps") return baseline.isBool() && value.isBool();
     }
     if (group == "keybindings") {
+        if (key == "terminal_command") return value.isString() && valid_terminal_preference(value.asString());
         if (key != "custom") return !key.ends_with("_command") && simple_string(value, 128);
         if (!value.isObject() || value.size() > 64) return false;
         for (const auto& shortcut : value.getMemberNames()) {
             if (shortcut.size() > 128 || !simple_string(value[shortcut], 1024) ||
                 value[shortcut].asString().empty()) return false;
+        }
+        return true;
+    }
+    if (group == "startup" && key == "delays") {
+        if (!value.isObject() || value.size() > 128) return false;
+        for (const auto& command : value.getMemberNames()) {
+            if (command.empty() || command.size() > 1024 || !value[command].isInt() ||
+                !bounded(value[command], 0, 300)) return false;
         }
         return true;
     }
@@ -129,21 +187,23 @@ bool valid(std::string_view group, std::string_view key, const Json::Value& valu
     return false;
 }
 
-template <class Visitor>
-void visit(const Json::Value& value, Visitor&& insert) {
-    if (value.isBool()) insert(value.asBool());
-    else if (value.isString()) insert(value.asString());
-    else if (value.isInt64() && value.type() != Json::realValue) insert(value.asInt64());
-    else if (value.isNumeric()) insert(value.asDouble());
-    else if (value.isObject()) {
+using TomlValue = std::variant<bool, std::string, int64_t, double, toml::table, toml::array>;
+
+TomlValue toml_value(const Json::Value& value) {
+    if (value.isBool()) return value.asBool();
+    if (value.isString()) return value.asString();
+    if (value.isInt64() && value.type() != Json::realValue) return value.asInt64();
+    if (value.isNumeric()) return value.asDouble();
+    if (value.isObject()) {
         toml::table table;
-        for (const auto& key : value.getMemberNames()) table.insert(key, value[key].asString());
-        insert(std::move(table));
-    } else {
-        toml::array array;
-        for (const auto& element : value) array.push_back(element.asString());
-        insert(std::move(array));
+        for (const auto& key : value.getMemberNames())
+            std::visit([&](auto entry) { table.insert(key, std::move(entry)); }, toml_value(value[key]));
+        return table;
     }
+    toml::array array;
+    for (const auto& element : value)
+        std::visit([&](auto entry) { array.push_back(std::move(entry)); }, toml_value(element));
+    return array;
 }
 
 std::string canonical_shortcut(std::string spec) {
@@ -223,6 +283,20 @@ Json::Value settings_values(const Config& config) {
     return result;
 }
 
+bool decode_settings_snapshot(const Json::Value& settings, Config& config) {
+    if (!settings.isObject() || !settings["appearance"].isObject() ||
+        !settings["panel"].isObject() || !settings["dock"].isObject()) return false;
+    auto encoded = settings;
+    encoded["input"]["mouse"] = settings["mouse"];
+    encoded.removeMember("mouse");
+    const auto table = std::get<toml::table>(toml_value(encoded));
+    ConfigManager manager;
+    Config candidate;
+    if (!manager.parse(table, candidate)) return false;
+    config = std::move(candidate);
+    return true;
+}
+
 namespace {
 
 template <class Edit, class Validate>
@@ -279,6 +353,7 @@ bool save_monitor_rule(ConfigManager& manager, const MonitorConfig::MonitorRule&
         entry->insert_or_assign("scale", static_cast<double>(rule.scale));
         entry->insert_or_assign("transform", rule.transform);
         entry->insert_or_assign("enabled", true);
+        if (rule.adaptive_sync) entry->insert_or_assign("adaptive_sync", *rule.adaptive_sync);
     }, [](const Config&, const Config&) {});
 }
 
@@ -303,13 +378,15 @@ bool update_settings(ConfigManager& manager, const Json::Value& changes, std::st
                 if (!current[group].isMember(key) || !valid(group, key, value, current[group][key])) {
                     throw std::runtime_error("Invalid or unsupported setting " + group + "." + key);
                 }
-                visit(value, [section, &key](auto entry) { section->insert_or_assign(key, std::move(entry)); });
+                std::visit([section, &key](auto entry) { section->insert_or_assign(key, std::move(entry)); }, toml_value(value));
             }
         }
     }, [&changes](const Config& next, const Config& previous) {
         if (changes.isMember("workspaces") && changes["workspaces"].isMember("default_workspace") &&
             changes["workspaces"]["default_workspace"].asInt() > next.workspaces.count)
             throw std::runtime_error("The default workspace exceeds the workspace count");
+        if (changes.isMember("screenshots") && !next.screenshots.clipboard && !next.screenshots.save)
+            throw std::runtime_error("Choose clipboard, file saving, or both for screenshots");
         if (changes.isMember("keybindings"))
             check_shortcuts(settings_values(next)["keybindings"], settings_values(previous)["keybindings"]);
     });

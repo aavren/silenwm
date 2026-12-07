@@ -40,6 +40,13 @@ with tempfile.TemporaryDirectory(prefix="silenwm-install-test-") as directory:
     assert "Exec=silen-session" in session.read_text()
     assert (prefix / "share/applications/silen-settings.desktop").is_file()
     assert (prefix / "share/icons/hicolor/scalable/apps/silen-settings.svg").is_file()
+    portals = prefix / "share/xdg-desktop-portal/silenwm-portals.conf"
+    assert "org.freedesktop.impl.portal.ScreenCast=wlr" in portals.read_text()
+    assert "org.freedesktop.impl.portal.Screenshot=wlr" in portals.read_text()
+    assert (prefix / "share/doc/silenwm/README.md").is_file()
+    assert (prefix / "share/doc/silenwm/docs/settings.md").is_file()
+    for binary in ("silenwm", "silenctl", "silen-settings"):
+        assert "1.0.0" in subprocess.check_output([prefix / "bin" / binary, "--version"], text=True, cwd=root)
     user_file = prefix / "share/silenwm/user.toml"
     user_file.write_text("custom")
     manifest = clone / "install_manifest.txt"
@@ -49,12 +56,16 @@ with tempfile.TemporaryDirectory(prefix="silenwm-install-test-") as directory:
     assert user_file.read_text() == "custom"
     assert not session.exists()
     assert not (prefix / "bin/silen-session").exists()
+    assert not portals.exists()
     mappings = {
         ("silen", "fedora"): "pkgconfig(wlroots-0.20)",
         ("arch", ""): "wlroots0.20",
         ("ubuntu", "debian"): "libwlroots-0.20-dev",
         ("opensuse-tumbleweed", "suse"): "wlroots-devel",
         ("void", ""): "wlroots-devel",
+        ("alpine", ""): "-",
+        ("gentoo", ""): "-",
+        ("nixos", ""): "wlroots_0_20",
     }
     fixture = root / "os-release"
     for (distribution, hint), package in mappings.items():
@@ -62,7 +73,29 @@ with tempfile.TemporaryDirectory(prefix="silenwm-install-test-") as directory:
         result = subprocess.check_output([source / "scripts/dependencies/deps.sh", "plan"],
                                          env=dict(os.environ, SILENWM_OS_RELEASE=str(fixture)), text=True)
         assert f"wlroots {package}\n" in result
-        assert "qt " in result and "wlr-protocols " in result
+        assert "qt " in result and "wlr-protocols " in result and "portal-wlr " in result
+    fake_home = root / "home"
+    bin_dir = fake_home / ".local/bin"
+    bin_dir.mkdir(parents=True)
+    fake_nocturne = bin_dir / "nocturne-launcher"
+    fake_nocturne.write_text("#!/bin/sh\n# io.instantos.nocturne.launcher\nexit 99\n")
+    fake_nocturne.chmod(0o755)
+    launcher_env = dict(os.environ, HOME=str(fake_home), XDG_CACHE_HOME=str(root / "cache"))
+    detect = [source / "scripts/nocturne.sh"]
+    assert subprocess.check_output(detect + ["find", str(root)], env=launcher_env, text=True).strip() == str(fake_nocturne)
+    assert "Reuse Nocturne" in subprocess.check_output(detect + ["plan", str(root)], env=launcher_env, text=True)
+    assert not (root / "cache").exists()
+    assert "Using compatible Nocturne" in subprocess.check_output(detect + ["build", str(root)], env=launcher_env, text=True)
+    fake_nocturne.write_text("#!/bin/sh\nexit 99\n")
+    failure = subprocess.run(detect + ["find", str(root)], env=dict(launcher_env, PATH="/usr/bin:/bin"),
+                             check=False, capture_output=True)
+    if not any((Path(directory) / "nocturne-launcher").exists() for directory in ("/usr/bin", "/usr/local/bin")):
+        assert failure.returncode != 0
+    blocked = subprocess.run(detect + ["build", str(root)], env=dict(launcher_env, PATH="/usr/bin:/bin"),
+                             check=False, capture_output=True, text=True)
+    if os.getuid() != 0 and not any((Path(directory) / "nocturne-launcher").exists()
+                                   for directory in ("/usr/bin", "/usr/local/bin")):
+        assert blocked.returncode != 0 and "unrecognized Nocturne" in blocked.stderr
     loader = SourceFileLoader("autostart", str(source / "scripts/silen-autostart"))
     spec = spec_from_loader(loader.name, loader)
     autostart = module_from_spec(spec)

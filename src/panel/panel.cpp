@@ -17,15 +17,20 @@ QRect iconRect(const QRect& rect, int size = ShellMetrics::icon) {
     return {rect.x() + (rect.width() - size) / 2, rect.y() + (rect.height() - size) / 2, size, size};
 }
 
-void paintAudio(QPainter& painter, const QRect& area, bool muted) {
+void paintAudio(QPainter& painter, const QRect& area, AudioGlyph state) {
     painter.save();
     painter.translate(area.topLeft());
     painter.drawPolyline(QPolygonF{{1, 5}, {4, 5}, {7, 2}, {7, 13}, {4, 10}, {1, 10}, {1, 5}});
-    if (muted) {
+    if (state == AudioGlyph::Muted) {
         painter.drawLine(9, 5, 13, 10);
         painter.drawLine(13, 5, 9, 10);
-    } else {
-        painter.drawArc(QRect(5, 3, 9, 9), -58 * 16, 116 * 16);
+    } else if (state == AudioGlyph::Unavailable) {
+        painter.drawLine(10, 4, 10, 9);
+        painter.drawPoint(10, 11);
+    } else if (state >= AudioGlyph::Low) {
+        painter.drawArc(QRect(5, 5, 5, 5), -58 * 16, 116 * 16);
+        if (state >= AudioGlyph::Medium) painter.drawArc(QRect(4, 3, 9, 9), -58 * 16, 116 * 16);
+        if (state >= AudioGlyph::High) painter.drawArc(QRect(3, 1, 13, 13), -58 * 16, 116 * 16);
     }
     painter.restore();
 }
@@ -87,6 +92,7 @@ Panel::Panel(const Config& config, QString socket, QString output)
       config_(config.panel),
       showEmpty_(config.panel.show_empty_workspaces),
       showTitle_(config.panel.show_window_title) {
+    if (config.appearance.panel_font_size) theme_.fontSize = config.appearance.panel_font_size;
     clock_.setSingleShot(true);
     clock_.setTimerType(Qt::PreciseTimer);
     QObject::connect(&clock_, &QTimer::timeout, &clock_, [this] {
@@ -98,6 +104,13 @@ Panel::Panel(const Config& config, QString socket, QString output)
     tooltipTimer_.setSingleShot(true);
     tooltipTimer_.setInterval(ShellMetrics::tooltipDelay);
     QObject::connect(&tooltipTimer_, &QTimer::timeout, &tooltipTimer_, [this] { showTooltip(); });
+}
+
+void Panel::retune(const Config& config) {
+    theme_ = ShellTheme(config.appearance, config.animations.shell);
+    if (config.appearance.panel_font_size) theme_.fontSize = config.appearance.panel_font_size;
+    hover_.setEnabled(theme_.animate);
+    window_.redraw();
 }
 
 bool Panel::start() {
@@ -152,7 +165,9 @@ void Panel::paint(QPainter& painter, QSize size) {
     refreshModel();
     hits_.clear();
     const QRect bounds(QPoint(), size);
-    painter.fillRect(bounds, theme_.surface);
+    auto background = theme_.panel;
+    background.setAlphaF(config_.opacity / 100.);
+    painter.fillRect(bounds, background);
     painter.setClipRect(bounds);
     painter.setRenderHint(QPainter::Antialiasing);
     painter.setPen(theme_.separator);
@@ -171,7 +186,7 @@ void Panel::paint(QPainter& painter, QSize size) {
                          : QRect(pos, Metrics::verticalPadding, span, across);
     };
     const auto now = QDateTime::currentDateTime();
-    const auto date = config_.show_date ? QLocale().toString(now.date(), QStringLiteral("ddd d MMM")) : QString{};
+    const auto date = config_.show_date ? QLocale().toString(now.date(), QString::fromStdString(config_.date_format)) : QString{};
     const auto time = now.time().toString(vertical_ ? QStringLiteral("HH\nmm") : QString::fromStdString(config_.clock_format));
     const auto clockTooltip = QLocale().toString(now, QLocale::LongFormat);
     const auto clockFont = theme_.font(Text::Clock);
@@ -222,15 +237,16 @@ void Panel::paint(QPainter& painter, QSize size) {
             }
         }
     }
-    if (const auto audio = status_.audio(); audio && enabled("audio")) {
+    if (enabled("audio")) {
+        const auto audio = status_.audio();
+        const auto glyph = audioGlyph(audio);
         const auto key = QStringLiteral("audio");
-        const auto rect = rightItem(Metrics::status, key, audio->muted
-            ? QStringLiteral("Muted")
-            : QStringLiteral("Volume %1%").arg(audio->percent));
+        const auto rect = rightItem(Metrics::status, key, !audio ? QStringLiteral("Audio unavailable") :
+            audio->muted ? QStringLiteral("Output muted") : QStringLiteral("Output volume %1%").arg(audio->percent));
         if (!rect.isEmpty()) {
             drawControl(painter, rect, key);
-            painter.setPen(audio->muted ? theme_.muted : theme_.text);
-            paintAudio(painter, iconRect(rect), audio->muted);
+            painter.setPen(glyph <= AudioGlyph::Muted ? theme_.muted : theme_.text);
+            paintAudio(painter, iconRect(rect), glyph);
         }
     }
     if (const auto network = status_.network(); !network.isEmpty() && enabled("network")) {
@@ -286,7 +302,8 @@ void Panel::paint(QPainter& painter, QSize size) {
     const int leftLimit = clockWidth >= minimumClock ? clockStart - Metrics::sectionGap : right;
     int left = Metrics::padding;
     const int workspaceStart = left;
-    const int step = Metrics::workspace + Metrics::workspaceGap;
+    const int cell = config_.workspace_style == "names" ? 56 : Metrics::workspace;
+    const int step = cell + Metrics::workspaceGap;
     const int count = enabled("workspaces") ? static_cast<int>(state_.workspaces.size()) : 0;
     const int visible = std::min(count, std::max(0, leftLimit - left + Metrics::workspaceGap) / step);
     workspaceOffset_ = std::clamp(workspaceOffset_, 0, count - visible);
@@ -299,13 +316,23 @@ void Panel::paint(QPainter& painter, QSize size) {
     painter.setFont(theme_.font(Text::Controls));
     for (int i = 0; i < visible; ++i) {
         const auto& ws = state_.workspaces.at(workspaceOffset_ + i);
-        const auto rect = rectAt(left, Metrics::workspace);
+        const auto rect = rectAt(left, cell);
         const auto text = QString::number(ws.index + 1);
         const auto key = QStringLiteral("workspace/") + text;
         drawControl(painter, rect, key, ws.active && config_.workspace_style == "filled");
         painter.setPen(ws.active || ws.occupied ? theme_.text : theme_.muted);
-        painter.drawText(rect, Qt::AlignCenter, text);
-        if (ws.active || ws.occupied) {
+        const bool graphic = config_.workspace_style == "dots" || config_.workspace_style == "rectangles";
+        if (graphic) {
+            painter.setBrush(ws.active ? theme_.accent : ws.occupied ? theme_.muted : theme_.outline);
+            painter.setPen(Qt::NoPen);
+            const auto c = rect.center();
+            if (config_.workspace_style == "dots") painter.drawEllipse(c, ws.active ? 4 : 3, ws.active ? 4 : 3);
+            else painter.drawRect(QRect(c.x() - 6, c.y() - 3, 12, 7));
+        } else {
+            const auto label = config_.workspace_style == "names" && !ws.name.isEmpty() ? ws.name : text;
+            painter.drawText(rect, Qt::AlignCenter, painter.fontMetrics().elidedText(label, Qt::ElideRight, cell - 4));
+        }
+        if (!graphic && (ws.active || ws.occupied)) {
             const int marker = ws.active ? 10 : 4;
             const QRect underline(rect.x() + (rect.width() - marker) / 2, rect.bottom() - 1,
                                   marker, ws.active ? 2 : 1);
