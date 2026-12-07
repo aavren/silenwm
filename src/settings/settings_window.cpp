@@ -4,7 +4,6 @@
 
 #include "silenwm/common/config.hpp"
 #include "silenwm/common/settings.hpp"
-#include "silenwm/panel/dock_pins.hpp"
 #include "silenwm/shell/applications.hpp"
 #include "silenwm/shell/theme.hpp"
 
@@ -32,27 +31,43 @@
 #include <QSignalBlocker>
 #include <QSpinBox>
 #include <QStandardPaths>
-#include <QSysInfo>
 #include <QTimer>
 #include <QVBoxLayout>
 
 namespace silenwm {
 namespace {
 
-const QStringList pages{"Appearance", "Displays", "Window management", "Workspaces", "Keyboard shortcuts",
-    "Panel and dock", "Mouse and touchpad", "Network", "Audio", "Startup applications", "About"};
+const QStringList pages{"Overview", "Style", "Wallpaper", "Displays", "Window management", "Workspaces",
+    "Panel and dock", "Application launcher", "Keyboard shortcuts", "Mouse and touchpad", "Screenshots",
+    "Audio", "Network", "Bluetooth", "Notifications", "Startup applications", "Session", "About"};
 const QStringList descriptions{
-    "Choose a desktop background and adjust the shell typography, borders and spacing.",
-    "Inspect connected outputs and their current settings.",
+    "Access common desktop settings and manage a portable configuration.",
+    "Customize colors, typography, icons, borders and motion.",
+    "Choose a desktop background and adjust how it fits each display.",
+    "Arrange connected outputs and test settings with automatic rollback.",
     "Choose how windows tile, float and receive focus.",
-    "Set how many workspaces are available on each output.",
-    "Edit the shortcuts used by the compositor.",
-    "Choose what the top panel and application dock show.",
+    "Set how workspaces are presented on connected outputs.",
+    "Customize the top panel and the running-applications dock.",
+    "Configure the external Nocturne application launcher.",
+    "Find, record and customize shortcuts used by the compositor.",
     "Adjust the libinput features available on connected devices.",
-    "Inspect interfaces and manage connections through NetworkManager.",
+    "Capture screen content and choose its destination.",
     "Manage devices through the PulseAudio-compatible server.",
+    "Inspect interfaces and manage connections through NetworkManager.",
+    "Check the availability of the desktop Bluetooth service.",
+    "Check desktop notification integration.",
     "Choose applications to start when SilenWM begins.",
+    "Manage supported desktop session actions.",
     "Inspect the running SilenWM build and system hardware."
+};
+const QStringList keywords{
+    "import export reset backup", "theme font cursor icon accent color border", "background image picture",
+    "monitor resolution refresh scale arrangement rotate", "tile layout master gap focus floating rules",
+    "virtual desktop names empty count", "clock time date tray battery indicator icon",
+    "Nocturne search application terminal", "hotkeys binding conflict record", "input libinput pointer tapping scrolling",
+    "region screenshot snip capture clipboard png", "sound speaker microphone volume pipewire",
+    "wifi ethernet ip NetworkManager", "bluez pair wireless", "toast do not disturb history",
+    "login autostart executable", "logout shutdown suspend idle", "hardware version graphics memory"
 };
 
 QLabel* detail(const QString& text, QWidget* parent) {
@@ -65,16 +80,6 @@ QLabel* detail(const QString& text, QWidget* parent) {
 
 QString shellQuote(QString text) {
     return "'" + text.replace("'", "'\\''") + "'";
-}
-
-QString fromProc(const QString& path, const QByteArray& key) {
-    QFile file(path);
-    if (!file.open(QIODevice::ReadOnly)) return {};
-    while (!file.atEnd()) {
-        const auto line = file.readLine();
-        if (line.startsWith(key)) return QString::fromUtf8(line.mid(line.indexOf(':') + 1).trimmed());
-    }
-    return {};
 }
 
 QString shortcutText(QKeySequence sequence) {
@@ -125,9 +130,23 @@ SettingsWindow::SettingsWindow()
     title->setFont(font);
     nav->addWidget(title);
     nav->addSpacing(14);
+    auto* search = new QLineEdit(sidebar);
+    search->setPlaceholderText("Search settings");
+    search->setClearButtonEnabled(true);
+    nav->addWidget(search);
     auto* catalog = new QListWidget(sidebar);
+    navigation_ = catalog;
     catalog->addItems(pages);
     nav->addWidget(catalog);
+    connect(search, &QLineEdit::textChanged, this, [catalog](const QString& query) {
+        int first = -1;
+        for (int i = 0; i < catalog->count(); ++i) {
+            const bool match = (pages[i] + ' ' + keywords[i]).contains(query.trimmed(), Qt::CaseInsensitive);
+            catalog->item(i)->setHidden(!match);
+            if (match && first < 0) first = i;
+        }
+        if (first >= 0 && (catalog->currentRow() < 0 || catalog->currentItem()->isHidden())) catalog->setCurrentRow(first);
+    });
     root->addWidget(sidebar);
     auto* divider = new QFrame(this);
     divider->setProperty("separator", true);
@@ -160,7 +179,7 @@ SettingsWindow::SettingsWindow()
 
 void SettingsWindow::showPage(int category) {
     if (category < 0 || category >= pages.size()) return;
-    if (category_ == 4 && category != 4 && !state_.isEmpty())
+    if (category_ == Keyboard && category != Keyboard && !state_.isEmpty())
         ipc_.send({{"command", "record_shortcut"}, {"active", false}});
     category_ = category;
     bindings_.clear();
@@ -171,6 +190,12 @@ void SettingsWindow::showPage(int category) {
     page_ = new QVBoxLayout(content_);
     page_->setContentsMargins(26, 22, 26, 18);
     page_->setSpacing(0);
+    if (category == About) {
+        about();
+        page_->addStretch(1);
+        if (livePage_) livePage_();
+        return;
+    }
     auto* heading = new QLabel(pages[category], content_);
     auto font = heading->font();
     font.setPixelSize(30);
@@ -181,17 +206,24 @@ void SettingsWindow::showPage(int category) {
     page_->addWidget(detail(descriptions[category], content_));
     page_->addSpacing(22);
     switch (category) {
-    case 0: appearance(); break;
-    case 1: displays(); break;
-    case 2: windowManagement(); break;
-    case 3: workspaces(); break;
-    case 4: keyboard(); break;
-    case 5: panel(); break;
-    case 6: inputDevices(); break;
-    case 7: page_->addWidget(networkSettings(content_)); break;
-    case 8: page_->addWidget(audioSettings(content_)); break;
-    case 9: startup(); break;
-    case 10: about(); break;
+    case Overview: overview(); break;
+    case Style: appearance(); break;
+    case Wallpaper: wallpaper(); break;
+    case Displays: displays(); break;
+    case Windows: windowManagement(); break;
+    case Workspaces: workspaces(); break;
+    case PanelDock: panel(); break;
+    case Launcher: launcher(); break;
+    case Keyboard: keyboard(); break;
+    case Pointer: inputDevices(); break;
+    case Screenshots: screenshots(); break;
+    case Audio: page_->addWidget(audioSettings(content_)); break;
+    case Network: page_->addWidget(networkSettings(content_)); break;
+    case Bluetooth: page_->addWidget(bluetoothSettings(content_)); break;
+    case Notifications: notifications(); break;
+    case Startup: startup(); break;
+    case Session: session(); break;
+    case About: break;
     }
     page_->addStretch(1);
     if (livePage_) livePage_();
@@ -208,7 +240,7 @@ void SettingsWindow::receive(const QJsonObject& state) {
         updateTheme();
         for (const auto& sync : bindings_) sync();
     }
-    if (pointersChanged && category_ == 6) showPage(6);
+    if (pointersChanged && category_ == Pointer) showPage(Pointer);
     else if (livePage_) livePage_();
 }
 
@@ -223,14 +255,14 @@ void SettingsWindow::updateTheme() {
     const auto set = [&look](Color& color, const QString& key) {
         if (const auto decoded = Color::try_from_hex(look.value(key).toString().toStdString())) color = *decoded;
     };
-    set(config.surface, "surface");
-    set(config.accent, "accent");
-    set(config.focused_border, "focused_border");
-    set(config.unfocused_border, "unfocused_border");
-    set(config.primary_text, "primary_text");
-    set(config.secondary_text, "secondary_text");
-    config.font_size = look.value("font_size").toInt(config.font_size);
-    config.font_family = look.value("font_family").toString(QString::fromStdString(config.font_family)).toStdString();
+    for (const auto& [key, member] : appearance_colors) set(config.*member, QString::fromLatin1(key));
+    config.font_size = look.value("settings_font_size").toInt();
+    if (!config.font_size) config.font_size = look.value("font_size").toInt(12);
+    config.font_family = look.value("font_family").toString("sans-serif").toStdString();
+    config.monospace = look.value("monospace").toString("monospace").toStdString();
+    const auto icons = look.value("icon_theme").toString();
+    QIcon::setThemeName(icons);
+    if (icons.isEmpty()) Applications::initializeIconTheme();
     const ShellTheme theme(config, false);
     setFont(theme.font(ShellTheme::Text::Body));
     auto colors = palette();
@@ -239,6 +271,9 @@ void SettingsWindow::updateTheme() {
     colors.setColor(QPalette::Link, theme.accent);
     colors.setColor(QPalette::Text, theme.text);
     colors.setColor(QPalette::ButtonText, theme.text);
+    colors.setColor(QPalette::Button, theme.secondary);
+    colors.setColor(QPalette::Mid, theme.outline);
+    colors.setColor(QPalette::Base, theme.settings);
     setPalette(colors);
     setStyleSheet(theme.widgetStyle());
 }
@@ -249,7 +284,10 @@ void SettingsWindow::status(const QString& message) {
 }
 
 void SettingsWindow::send(const QJsonObject& command) {
-    if (!ipc_.send(command)) status("Connect to a running SilenWM session to change settings.");
+    if (ipc_.send(command)) return;
+    status("Connect to a running SilenWM session to change settings.");
+    for (const auto& sync : bindings_) sync();
+    if (livePage_) livePage_();
 }
 
 void SettingsWindow::change(const QString& section, const QString& key, const QJsonValue& value) {
@@ -265,11 +303,15 @@ void SettingsWindow::bind(const QString& section, const QString& key, Sync reade
     bindings_.last()();
 }
 
-void SettingsWindow::row(const QString& label, const QString& description, QWidget* control) {
-    auto* separator = new QFrame(content_);
+QWidget* SettingsWindow::row(const QString& label, const QString& description, QWidget* control) {
+    auto* container = new QWidget(content_);
+    auto* box = new QVBoxLayout(container);
+    box->setContentsMargins(0, 0, 0, 0);
+    box->setSpacing(0);
+    auto* separator = new QFrame(container);
     separator->setProperty("separator", true);
     separator->setFixedHeight(1);
-    page_->addWidget(separator);
+    box->addWidget(separator);
     auto* line = new QHBoxLayout;
     line->setContentsMargins(0, 10, 0, 10);
     line->setSpacing(18);
@@ -284,7 +326,9 @@ void SettingsWindow::row(const QString& label, const QString& description, QWidg
         control->setAccessibleName(label);
         line->addWidget(control, 0, Qt::AlignVCenter);
     }
-    page_->addLayout(line);
+    box->addLayout(line);
+    page_->addWidget(container);
+    return container;
 }
 
 void SettingsWindow::toggle(const QString& label, const QString& description, const QString& section, const QString& key) {
@@ -329,19 +373,35 @@ void SettingsWindow::select(const QString& label, const QString& description, co
 }
 
 void SettingsWindow::color(const QString& label, const QString& key) {
-    auto* control = new QPushButton(content_);
-    row(label, {}, control);
-    bind("appearance", key, [control](const QJsonValue& field) {
+    auto* options = new QWidget(content_);
+    auto* layout = new QHBoxLayout(options);
+    layout->setContentsMargins(0, 0, 0, 0);
+    auto* control = new QPushButton(options);
+    auto* reset = new QPushButton("Reset", options);
+    layout->addWidget(control);
+    layout->addWidget(reset);
+    row(label, {}, options);
+    bind("appearance", key, [control, reset](const QJsonValue& field) {
         control->setEnabled(field.isString());
+        reset->setEnabled(field.isString());
         control->setText(field.toString().toUpper());
     });
     connect(control, &QPushButton::clicked, this, [this, key] {
         const auto chosen = QColorDialog::getColor(QColor(value("appearance", key).toString()), this);
         if (chosen.isValid()) change("appearance", key, chosen.name());
     });
+    connect(reset, &QPushButton::clicked, this, [this, key] {
+        const AppearanceConfig defaults;
+        for (const auto& [name, member] : appearance_colors) {
+            if (key == name) {
+                change("appearance", key, QString::fromStdString((defaults.*member).to_hex()));
+                return;
+            }
+        }
+    });
 }
 
-void SettingsWindow::appearance() {
+void SettingsWindow::wallpaper() {
     auto* wallpaper = new WallpaperPicker([this](const QString& key, const QJsonValue& item) {
         if (key == "all") {
             send({{"command", "set_settings"}, {"changes", QJsonObject{
@@ -355,43 +415,9 @@ void SettingsWindow::appearance() {
     };
     select("Wallpaper fitting", {}, "appearance", "wallpaper_mode",
            {{"Fill", "fill"}, {"Fit", "fit"}, {"Center", "center"}, {"Stretch", "stretch"}});
-    integer("Window border thickness", {}, "appearance", "border_width", 0, 32, " px");
-    color("Focused window border", "focused_border");
-    color("Inactive window border", "unfocused_border");
     color("Desktop fallback color", "background");
-    color("Shell accent", "accent");
-    integer("Inner gaps", {}, "layout", "inner_gap", 0, 256, " px");
-    integer("Outer gaps", {}, "layout", "outer_gap", 0, 256, " px");
-    auto* family = new QFontComboBox(content_);
-    family->setMaximumWidth(250);
-    row("Interface font", {}, family);
-    bind("appearance", "font_family", [family](const QJsonValue& field) {
-        const QSignalBlocker blocker(family);
-        family->setEnabled(field.isString());
-        family->setCurrentFont(QFont(field.toString()));
-    });
-    connect(family, &QFontComboBox::activated, this, [this, family] {
-        change("appearance", "font_family", family->currentFont().family());
-    });
-    integer("Interface font size", {}, "appearance", "font_size", 9, 20, " px");
-    toggle("Shell animations", "Hover feedback and overlay fades.", "animations", "shell");
-    toggle("Window animations", "Animate compositor-managed window resizing and movement.", "animations", "enabled");
-    integer("Window animation duration", {}, "animations", "duration", 0, 2000, " ms");
-    row("Window corner radius", "The current renderer exposes square window borders.");
-    auto* reset = new QPushButton("Reset appearance", content_);
-    row("Defaults", "Restore wallpaper, typography, borders, gaps and animation defaults.", reset);
-    connect(reset, &QPushButton::clicked, this, [this] {
-        const auto defaults = settings_values(Config{});
-        const auto doc = QJsonDocument::fromJson(QByteArray::fromStdString(Json::writeString(Json::StreamWriterBuilder{}, defaults)));
-        const auto root = doc.object();
-        const auto layout = root.value("layout").toObject();
-        auto animations = root.value("animations").toObject();
-        animations.remove("easing");
-        send({{"command", "set_settings"}, {"changes", QJsonObject{
-            {"appearance", root.value("appearance")}, {"animations", animations},
-            {"layout", QJsonObject{{"inner_gap", layout.value("inner_gap")}, {"outer_gap", layout.value("outer_gap")}}}}}});
-    });
 }
+
 
 void SettingsWindow::windowManagement() {
     select("Default layout", {}, "layout", "mode", {{"Horizontal master stack", "tiling"},
@@ -418,7 +444,12 @@ void SettingsWindow::windowManagement() {
     color("Focused window border", "focused_border");
     color("Inactive window border", "unfocused_border");
     row("Floating and fullscreen", "Use the assigned shortcuts to toggle these modes. Super + drag moves or resizes floating windows.");
-    row("Window rules", "Per-application rules and alternative fullscreen policies are currently unavailable.");
+    toggle("Wrap directional focus", "Continue through the current workspace at an edge.",
+        "window_management", "focus_wrap");
+    integer("Default floating width", "Use 0 for the application size.", "window_management", "floating_width", 0, 16384, " px");
+    integer("Default floating height", "Use 0 for the application size.", "window_management", "floating_height", 0, 16384, " px");
+    integer("Snap to work-area edges", "Use 0 to disable snapping.", "window_management", "snap_distance", 0, 64, " px");
+    windowRules();
 }
 
 void SettingsWindow::workspaces() {
@@ -440,7 +471,8 @@ void SettingsWindow::workspaces() {
         change("workspaces", "names", QJsonArray::fromStringList(list));
     });
     row("Output assignment", "Each output owns its workspace list. Dynamic assignment is currently unavailable.");
-    row("Workspace shortcuts", "Edit workspace switching and window movement under Keyboard shortcuts.");
+    toggle("Wrap sequential switching", "Wrap when using the next or previous workspace shortcut.", "workspaces", "wrap");
+    row("Workspace shortcuts", "Edit direct, next, previous and window movement shortcuts under Keyboard shortcuts.");
 }
 
 void SettingsWindow::keyboard() {
@@ -493,13 +525,17 @@ void SettingsWindow::keyboard() {
     });
 
     const QList<QPair<QString, QStringList>> categories{
-        {"Applications", {"launcher", "terminal", "open_settings"}},
+        {"Applications", {"launcher", "switcher", "terminal", "open_settings"}},
         {"Window management", {"close_window", "toggle_floating", "toggle_fullscreen",
             "focus_left", "focus_right", "focus_up", "focus_down", "move_left", "move_right", "move_up", "move_down",
             "resize_left", "resize_right", "resize_up", "resize_down"}},
+        {"Screenshots", {"screenshot"}},
         {"Session", {"reload_config", "lock_screen", "quit"}}
     };
-    const auto editor = [this](const QString& key) {
+    auto* search = new QLineEdit(content_);
+    search->setPlaceholderText("Search shortcuts");
+    page_->addWidget(search);
+    const auto editor = [this, search](const QString& key) {
         auto* line = new QWidget(content_);
         auto* layout = new QHBoxLayout(line);
         layout->setContentsMargins(0, 0, 0, 0);
@@ -513,7 +549,10 @@ void SettingsWindow::keyboard() {
         layout->addWidget(edit);
         layout->addWidget(record);
         layout->addWidget(save);
-        row(shortcutName(key), {}, line);
+        auto* entry = row(shortcutName(key), {}, line);
+        connect(search, &QLineEdit::textChanged, entry, [entry, key, edit](const QString& query) {
+            entry->setVisible((shortcutName(key) + ' ' + edit->keySequence().toString()).contains(query, Qt::CaseInsensitive));
+        });
         bind("keybindings", key, [edit, record, save](const QJsonValue& field) {
             if (edit->isEnabled()) return;
             auto str = field.toString();
@@ -551,19 +590,29 @@ void SettingsWindow::keyboard() {
         for (const auto& key : keys) editor(key);
     }
     row("Switch workspaces", {});
+    editor("workspace_previous");
+    editor("workspace_next");
     for (int i = 1; i <= 9; ++i) editor("workspace_" + QString::number(i));
     row("Move windows between workspaces", {});
     for (int i = 1; i <= 9; ++i) editor("move_to_workspace_" + QString::number(i));
-    row("Screenshots and screen lock", "Screenshot shortcuts require an external capture tool. Screen locking requires a configured lock program.");
+    row("Screen lock", "Screen locking requires a separately configured lock program.");
 }
 
 void SettingsWindow::panel() {
-    toggle("Top panel", {}, "panel", "visible");
+    toggle("Panel visibility", {}, "panel", "visible");
+    select("Panel edge", {}, "panel", "position",
+        {{"Top", "top"}, {"Bottom", "bottom"}, {"Left", "left"}, {"Right", "right"}});
+    color("Panel background", "panel_background");
+    integer("Panel font size", "Use 0 for the interface size.", "appearance", "panel_font_size", 0, 24, " px");
     integer("Panel height", {}, "panel", "height", 16, 80, " px");
+    integer("Panel background opacity", {}, "panel", "opacity", 25, 100, "%");
     select("Clock format", {}, "panel", "clock_format",
         {{"24-hour", "HH:mm"}, {"12-hour", "h:mm AP"}, {"24-hour with seconds", "HH:mm:ss"}});
     toggle("Show date", {}, "panel", "show_date");
-    select("Workspace appearance", {}, "panel", "workspace_style", {{"Filled", "filled"}, {"Underline", "underline"}});
+    select("Date format", {}, "panel", "date_format",
+        {{"Weekday and month", "ddd d MMM"}, {"ISO date", "yyyy-MM-dd"}, {"Short date", "dd/MM"}});
+    select("Workspace appearance", {}, "panel", "workspace_style", {{"Numbers", "filled"}, {"Underlined numbers", "underline"}, {"Dots", "dots"},
+         {"Rectangles", "rectangles"}, {"Names", "names"}});
     const QList<QPair<QString, QString>> modules{{"Workspaces", "workspaces"}, {"Clock", "clock"},
         {"Network", "network"}, {"Audio", "audio"}, {"Battery", "battery"}, {"System tray", "tray"}, {"Session", "session"}};
     for (const auto& [name, id] : modules) {
@@ -582,52 +631,17 @@ void SettingsWindow::panel() {
         });
     }
     toggle("Show dock", {}, "dock", "visible");
+    toggle("Dock on every display", "Each display shows its own running applications.", "dock", "all_outputs");
     select("Dock side", {}, "dock", "position", {{"Left", "left"}, {"Right", "right"}});
     integer("Dock icon size", {}, "dock", "icon_size", 16, 40, " px");
+    integer("Icon spacing", {}, "dock", "spacing", 4, 24, " px");
+    color("Dock background", "dock_background");
+    integer("Dock background opacity", {}, "dock", "opacity", 25, 100, "%");
+    integer("Dock corner radius", {}, "dock", "radius", 0, 12, " px");
+    select("Running indicator", {}, "dock", "indicator", {{"Dots", "dots"}, {"Line", "line"}, {"None", "none"}});
     toggle("Automatically hide dock", {}, "dock", "auto_hide");
-    auto* edit = new QPushButton("Manage pins", content_);
-    row("Pinned applications", "Manage the same pins used by the dock context menu.", edit);
-    connect(edit, &QPushButton::clicked, this, [this] {
-        ConfigManager manager;
-        if (!manager.load()) { status("Could not read the dock profile."); return; }
-        QStringList configured;
-        for (const auto& id : manager.get().dock.pinned_apps) configured.append(QString::fromStdString(id));
-        const DockPins pins(DockPins::statePath(manager.get()), configured);
-        Applications applications;
-        QDialog dialog(this);
-        dialog.setWindowTitle("Pinned applications");
-        auto* layout = new QVBoxLayout(&dialog);
-        auto* list = new QListWidget(&dialog);
-        layout->addWidget(list);
-        auto* add = new QComboBox(&dialog);
-        for (const auto& app : applications.entries()) add->addItem(app.name, app.id);
-        layout->addWidget(add);
-        auto* pin = new QPushButton("Pin selected application", &dialog);
-        auto* unpin = new QPushButton("Unpin selected item", &dialog);
-        layout->addWidget(pin);
-        layout->addWidget(unpin);
-        const auto refresh = [&] {
-            list->clear();
-            for (const auto& id : pins.items()) {
-                const auto* app = applications.byId(id);
-                auto* item = new QListWidgetItem(app ? app->name : id, list);
-                item->setData(Qt::UserRole, id);
-            }
-        };
-        connect(pin, &QPushButton::clicked, &dialog, [&] {
-            if (!pins.setPinned(add->currentData().toString(), true)) status("Could not save pins.");
-            refresh();
-        });
-        connect(unpin, &QPushButton::clicked, &dialog, [&] {
-            if (const auto* item = list->currentItem()) {
-                if (!pins.setPinned(item->data(Qt::UserRole).toString(), false)) status("Could not save pins.");
-                refresh();
-            }
-        });
-        refresh();
-        dialog.resize(420, 400);
-        dialog.exec();
-    });
+    toggle("Reserve work area", "Keep tiled windows clear of the dock while applications are running.",
+           "dock", "reserve");
 }
 
 void SettingsWindow::startup() {
@@ -663,6 +677,27 @@ void SettingsWindow::startup() {
     auto* addApp = new QPushButton("Add installed application", content_);
     auto* addFile = new QPushButton("Add executable", content_);
     auto* remove = new QPushButton("Remove selected entry", content_);
+    auto* command = new QPushButton("Add command", content_);
+    auto* delay = new QPushButton("Set delay for selected entry", content_);
+    row("Custom startup command", "The command runs at the next login.", command);
+    row("Startup delay", "Wait up to five minutes after the session starts.", delay);
+    connect(command, &QPushButton::clicked, this, [this, append] {
+        bool ok;
+        const auto input = QInputDialog::getText(this, "Add startup command", "Command", QLineEdit::Normal, {}, &ok);
+        if (ok) append(input.trimmed());
+    });
+    connect(delay, &QPushButton::clicked, this, [this, list] {
+        if (!list->currentItem()) return;
+        const auto command = list->currentItem()->text();
+        auto delays = value("startup", "delays").toObject();
+        bool ok;
+        const int seconds = QInputDialog::getInt(this, "Startup delay", "Seconds",
+            delays.value(command).toInt(), 0, 300, 1, &ok);
+        if (!ok) return;
+        if (seconds > 0) delays.insert(command, seconds);
+        else delays.remove(command);
+        change("startup", "delays", delays);
+    });
     row("Installed applications", {}, addApp);
     row("Custom executable", {}, addFile);
     row("Remove entry", {}, remove);
@@ -689,49 +724,12 @@ void SettingsWindow::startup() {
             entries.removeAt(index);
             auto disabled = value("startup", "disabled").toArray();
             for (qsizetype i = disabled.size(); i-- > 0;) if (disabled.at(i) == removed) disabled.removeAt(i);
+            auto delays = value("startup", "delays").toObject();
+            delays.remove(removed.toString());
             send({{"command", "set_settings"}, {"changes", QJsonObject{
-                {"startup", QJsonObject{{"applications", entries}, {"disabled", disabled}}}}}});
+                {"startup", QJsonObject{{"applications", entries}, {"disabled", disabled}, {"delays", delays}}}}}});
         }
     });
-}
-
-void SettingsWindow::about() {
-    auto* facts = detail({}, content_);
-    page_->addWidget(facts);
-    const auto cpu = fromProc("/proc/cpuinfo", "model name");
-    const auto memory = fromProc("/proc/meminfo", "MemTotal:");
-    QStringList graphics;
-    const QDir drm("/sys/class/drm");
-    for (const auto& card : drm.entryList({"card[0-9]*"}, QDir::Dirs | QDir::NoDotAndDotDot)) {
-        QFile device(drm.filePath(card + "/device/uevent"));
-        if (!device.open(QIODevice::ReadOnly)) continue;
-        QStringList identity;
-        for (const auto& line : device.readAll().split('\n'))
-            if (line.startsWith("DRIVER=") || line.startsWith("PCI_ID=")) identity.append(QString::fromUtf8(line.mid(line.indexOf('=') + 1)));
-        if (!identity.isEmpty()) graphics.append(identity.join(" · "));
-    }
-    livePage_ = [this, facts, cpu, memory, graphics] {
-        QStringList connected;
-        for (const auto& item : state_.value("outputs").toArray()) connected.append(item.toObject().value("name").toString());
-        facts->setText(QStringList{
-            "SilenWM  " + state_.value("version").toString("Disconnected"),
-            "Build revision  " + state_.value("revision").toString("Unavailable"),
-            "Backend  " + state_.value("backend").toString("Unavailable"),
-            "Renderer  " + state_.value("renderer").toString("Unavailable"),
-            "wlroots  " + state_.value("wlroots").toString("Unavailable"),
-            "Qt  " + QString::fromLatin1(qVersion()),
-            "Distribution  " + QSysInfo::prettyProductName(),
-            "Kernel  " + QSysInfo::kernelVersion(),
-            "CPU  " + (cpu.isEmpty() ? QSysInfo::currentCpuArchitecture() : cpu),
-            "Graphics  " + (graphics.isEmpty() ? QString("Unavailable") : graphics.join(", ")),
-            "Memory  " + (memory.isEmpty() ? QString("Unavailable") : memory),
-            "Outputs  " + connected.join(", ")}.join("\n\n"));
-    };
-    auto* links = new QLabel("<a href=\"https://silenlinux.org\">Project website</a> &nbsp; "
-                             "<a href=\"https://github.com/aavren/silenwm\">Source repository</a>", content_);
-    links->setOpenExternalLinks(true);
-    page_->addSpacing(16);
-    page_->addWidget(links);
 }
 
 } // namespace silenwm

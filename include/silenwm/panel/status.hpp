@@ -1,5 +1,6 @@
 #pragma once
 
+#include "silenwm/shell/audio.hpp"
 #include <QDBusServiceWatcher>
 #include <QObject>
 #include <QProcess>
@@ -12,10 +13,6 @@ class PanelStatus : public QObject {
     Q_OBJECT
 
 public:
-    struct Audio {
-        int percent;
-        bool muted;
-    };
     struct Battery {
         int percent;
         bool charging;
@@ -26,7 +23,7 @@ public:
     ~PanelStatus() override;
 
     void start();
-    std::optional<Audio> audio() const;
+    std::optional<AudioLevel> audio() const { return audio_; }
     std::optional<Battery> battery() const { return battery_; }
     QString network() const { return network_; }
     bool networkOnline() const { return networkOnline_; }
@@ -49,13 +46,14 @@ private:
     void startSubscribe();
 
     QDBusServiceWatcher networkService_, batteryService_;
-    QProcess subscription_, volume_, mute_;
-    QTimer audioRefresh_, audioReconnect_;
+    QProcess subscription_, audioQuery_;
+    QTimer audioRefresh_, audioReconnect_, audioTimeout_;
+    QString defaultSink_;
     QString pactl_;
     QString network_;
     bool networkOnline_ = false;
-    std::optional<int> volumePercent_;
-    std::optional<bool> muted_;
+    std::optional<AudioLevel> audio_;
+    bool audioDirty_ = false;
     QVariantMap batteryProperties_;
     std::optional<Battery> battery_;
     unsigned networkGeneration_ = 0;

@@ -1,5 +1,6 @@
 #include "service_pages.hpp"
 #include "silenwm/shell/network.hpp"
+#include "silenwm/shell/audio.hpp"
 
 #include <QCheckBox>
 #include <QComboBox>
@@ -69,6 +70,11 @@ public:
         devices->addWidget(disconnect);
         layout->addWidget(new QLabel("Interfaces", this));
         layout->addLayout(devices);
+        address_ = new QLabel(this);
+        address_->setTextFormat(Qt::PlainText);
+        address_->setWordWrap(true);
+        layout->addWidget(address_);
+        connect(interfaces_, &QComboBox::activated, this, [this] { connectionInfo(); });
         list_ = new QListWidget(this);
         list_->setMinimumHeight(190);
         layout->addWidget(new QLabel("Wireless networks", this));
@@ -84,8 +90,17 @@ public:
         refresh->setEnabled(available);
         for (auto* button : {disconnect, connectSaved, connectPassword}) button->setEnabled(available && !readOnly());
         if (!available) state_->setText("NetworkManager command line tools are unavailable.");
-        else refreshData();
-        connect(refresh, &QPushButton::clicked, this, [this] { refreshData(); });
+        else {
+            refreshData(true);
+            refreshTimer_.setSingleShot(true);
+            refreshTimer_.setInterval(500);
+            connect(&refreshTimer_, &QTimer::timeout, this, [this] { refreshData(false); });
+            connect(&monitor_, &QProcess::readyReadStandardOutput, this, [this] {
+                if (!monitor_.readAllStandardOutput().isEmpty()) refreshTimer_.start();
+            });
+            monitor_.start(program_, {"monitor"});
+        }
+        connect(refresh, &QPushButton::clicked, this, [this] { refreshData(true); });
         connect(disconnect, &QPushButton::clicked, this, [this] {
             const auto device = interfaces_->currentData().toString();
             if (!device.isEmpty()) mutate({"--wait", "10", "device", "disconnect", device});
@@ -124,7 +139,17 @@ private:
         });
     }
 
-    void refreshData() {
+    void connectionInfo() {
+        const auto device = interfaces_->currentData().toString();
+        address_->clear();
+        if (device.isEmpty()) return;
+        run(this, program_, nmFields("IP4.ADDRESS,IP4.GATEWAY,IP6.ADDRESS", {"device", "show", device}),
+            [this, device](bool ok, const QByteArray& response) {
+                if (ok && device == interfaces_->currentData().toString()) address_->setText(QString::fromUtf8(response).trimmed());
+            });
+    }
+
+    void refreshData(bool rescan = false) {
         const auto revision = ++revision_;
         run(this, program_, nmFields("STATE,WIFI", {"general", "status"}),
             [this, revision](bool ok, const QByteArray& response) {
@@ -139,6 +164,7 @@ private:
         run(this, program_, nmFields("DEVICE,TYPE,STATE,CONNECTION", {"device", "status"}),
             [this, revision](bool ok, const QByteArray& response) {
                 if (revision != revision_) return;
+                const auto previous = interfaces_->currentData();
                 interfaces_->clear();
                 if (!ok) return;
                 for (const auto& line : QString::fromUtf8(response).split('\n', Qt::SkipEmptyParts)) {
@@ -146,9 +172,11 @@ private:
                     if (data.size() != 4) continue;
                     interfaces_->addItem(data.join(" · "), data.first());
                 }
+                if (interfaces_->findData(previous) >= 0) interfaces_->setCurrentIndex(interfaces_->findData(previous));
+                connectionInfo();
             });
         run(this, program_, nmFields("IN-USE,SSID,SIGNAL,SECURITY,BSSID,SSID-HEX,DEVICE,DBUS-PATH",
-            {"device", "wifi", "list", "--rescan", readOnly() ? "no" : "auto"}),
+            {"device", "wifi", "list", "--rescan", readOnly() || !rescan ? "no" : "auto"}),
             [this, revision](bool ok, const QByteArray& response) {
                 if (revision != revision_) return;
                 list_->clear();
@@ -167,6 +195,9 @@ private:
     const QString program_ = QStandardPaths::findExecutable("nmcli");
     QCheckBox* wifi_;
     QLabel* state_;
+    QLabel* address_;
+    QProcess monitor_;
+    QTimer refreshTimer_;
     QComboBox* interfaces_;
     QListWidget* list_;
     QList<WirelessPoint> points_;
@@ -212,6 +243,34 @@ public:
         };
         add(output_, "Output device", "sink");
         add(input_, "Input device", "source");
+        cards_ = new QComboBox(this);
+        profiles_ = new QComboBox(this);
+        layout->addWidget(new QLabel("Audio card and profile", this));
+        layout->addWidget(cards_);
+        layout->addWidget(profiles_);
+        connect(cards_, &QComboBox::activated, this, [this] { updateProfiles(); });
+        connect(profiles_, &QComboBox::activated, this, [this] {
+            const auto card = cards_->currentData().toString();
+            const auto profile = profiles_->currentData().toString();
+            if (!card.isEmpty() && !profile.isEmpty()) mutate({"set-card-profile", card, profile});
+        });
+        streams_ = new QComboBox(this);
+        streamVolume_ = new QSpinBox(this);
+        streamVolume_->setRange(0, 150);
+        streamVolume_->setSuffix("%");
+        streamVolume_->setKeyboardTracking(false);
+        layout->addWidget(new QLabel("Application playback", this));
+        layout->addWidget(streams_);
+        layout->addWidget(streamVolume_);
+        connect(streams_, &QComboBox::activated, this, [this] { updateStreamVolume(); });
+        connect(streamVolume_, &QSpinBox::valueChanged, this, [this](int value) {
+            const auto stream = streams_->currentData().toString();
+            if (!stream.isEmpty()) mutate({"set-sink-input-volume", stream, QString::number(value) + '%'});
+        });
+        cards_->setEnabled(false);
+        profiles_->setEnabled(false);
+        streams_->setEnabled(false);
+        streamVolume_->setEnabled(false);
         auto* refresh = new QPushButton("Refresh devices", this);
         layout->addWidget(refresh, 0, Qt::AlignLeft);
         refresh->setEnabled(!program_.isEmpty());
@@ -241,7 +300,67 @@ private:
             status_->setText(readOnly() ? "Read-only in nested sessions" : QString{});
             query(output_, info.value("default_sink_name").toString(), revision);
             query(input_, info.value("default_source_name").toString(), revision);
+            run(this, program_, {"--format=json", "list", "cards"}, [this, revision](bool ok, const QByteArray& bytes) {
+                if (revision != revision_) return;
+                const auto previous = cards_->currentData();
+                cardData_ = ok ? QJsonDocument::fromJson(bytes).array() : QJsonArray{};
+                cards_->clear();
+                for (const auto& entry : cardData_) {
+                    const auto data = entry.toObject();
+                    const auto name = data.value("name").toString();
+                    cards_->addItem(data.value("properties").toObject().value("device.description").toString(name), name);
+                }
+                if (cards_->findData(previous) >= 0) cards_->setCurrentIndex(cards_->findData(previous));
+                cards_->setEnabled(cards_->count() > 0);
+                updateProfiles();
+            });
+            run(this, program_, {"--format=json", "list", "sink-inputs"}, [this, revision](bool ok, const QByteArray& bytes) {
+                if (revision != revision_) return;
+                const auto previous = streams_->currentData();
+                streamData_ = ok ? QJsonDocument::fromJson(bytes).array() : QJsonArray{};
+                streams_->clear();
+                for (const auto& entry : streamData_) {
+                    const auto data = entry.toObject();
+                    const auto index = QString::number(data.value("index").toInt());
+                    const auto props = data.value("properties").toObject();
+                    streams_->addItem(props.value("application.name").toString(props.value("media.name").toString(index)), index);
+                }
+                if (streams_->findData(previous) >= 0) streams_->setCurrentIndex(streams_->findData(previous));
+                streams_->setEnabled(streams_->count() > 0);
+                updateStreamVolume();
+            });
         });
+    }
+
+    void updateProfiles() {
+        const QSignalBlocker blocker(profiles_);
+        const auto card = cardData_.at(cards_->currentIndex()).toObject();
+        profiles_->clear();
+        const auto active = card.value("active_profile").toString();
+        const auto append = [this](const QString& name, const QJsonObject& data) {
+            if (name.isEmpty() || data.value("available").toString() == "no") return;
+            profiles_->addItem(data.value("description").toString(name), name);
+        };
+        const auto available = card.value("profiles");
+        if (available.isObject()) {
+            const auto object = available.toObject();
+            for (auto it = object.begin(); it != object.end(); ++it) append(it.key(), it.value().toObject());
+        } else {
+            for (const auto& item : available.toArray()) {
+                const auto data = item.toObject();
+                append(data.value("name").toString(), data);
+            }
+        }
+        profiles_->setCurrentIndex(profiles_->findData(active));
+        profiles_->setEnabled(profiles_->count() > 0 && !readOnly());
+    }
+
+    void updateStreamVolume() {
+        const QSignalBlocker blocker(streamVolume_);
+        const auto data = streamData_.at(streams_->currentIndex()).toObject();
+        const auto volume = audioVolume(data);
+        if (volume) streamVolume_->setValue(*volume);
+        streamVolume_->setEnabled(volume.has_value() && !readOnly());
     }
 
     void setActive(Device& device, bool active) {
@@ -257,29 +376,25 @@ private:
                 if (revision_ != revision) return;
                 const QSignalBlocker a(device.choice), b(device.volume), c(device.mute);
                 device.choice->clear();
+                setActive(device, false);
                 if (!ok) return;
+                std::optional<AudioLevel> level;
                 for (const auto& item : QJsonDocument::fromJson(bytes).array()) {
                     const auto data = item.toObject();
                     const auto name = data.value("name").toString();
                     if (name.isEmpty()) continue;
                     device.choice->addItem(data.value("description").toString(name), name);
                     if (name != current) continue;
-                    int sum = 0, count = 0;
-                    const auto channels = data.value("volume").toObject();
-                    for (const auto& channel : channels) {
-                        auto percentage = channel.toObject().value("value_percent").toString();
-                        if (!percentage.endsWith('%')) continue;
-                        percentage.chop(1);
-                        bool valid = false;
-                        const int volume = percentage.toInt(&valid);
-                        if (valid) { sum += volume; ++count; }
-                    }
-                    if (count) device.volume->setValue(sum / count);
-                    device.mute->setChecked(data.value("mute").toBool());
+                    level = audioLevel(data);
                 }
                 device.choice->setCurrentIndex(device.choice->findData(current));
                 setActive(device, device.choice->count() > 0);
-                if (device.choice->currentIndex() < 0) {
+                if (level) {
+                    device.volume->setValue(level->percent);
+                    device.mute->setChecked(level->muted);
+                } else {
+                    device.volume->clear();
+                    device.mute->setChecked(false);
                     device.volume->setEnabled(false);
                     device.mute->setEnabled(false);
                 }
@@ -298,6 +413,9 @@ private:
     QProcess subscribe_;
     QTimer timer_;
     QLabel* status_;
+    QComboBox *cards_, *profiles_, *streams_;
+    QSpinBox* streamVolume_;
+    QJsonArray cardData_, streamData_;
     Device output_, input_;
     unsigned revision_ = 0;
 };

@@ -1,21 +1,36 @@
-# capability       Fedora (virtual provides)             Arch               Debian/Ubuntu          openSUSE                 Void
-cc                 gcc                                   gcc                gcc                    gcc                      gcc
-cxx                gcc-c++                               gcc                g++                    gcc-c++                  gcc
-cmake              cmake                                 cmake              cmake                  cmake                    cmake
-ninja              ninja-build                           ninja              ninja-build            ninja                    ninja
-pkgconfig          pkgconf-pkg-config                    pkgconf            pkg-config             pkg-config               pkg-config
-wlroots            pkgconfig(wlroots-0.20)               wlroots0.20        libwlroots-0.20-dev     wlroots-devel            wlroots-devel
-wayland            pkgconfig(wayland-client)             wayland            libwayland-dev          wayland-devel            wayland-devel
-protocols          wayland-protocols                     wayland-protocols  wayland-protocols       wayland-protocols-devel  wayland-protocols
-wlr-protocols      wlr-protocols-devel                   wlr-protocols      -                      -                        -
-xkbcommon          pkgconfig(xkbcommon)                  libxkbcommon       libxkbcommon-dev        libxkbcommon-devel       libxkbcommon-devel
-libinput           pkgconfig(libinput)                   libinput           libinput-dev            libinput-devel           libinput-devel
-pixman             pkgconfig(pixman-1)                   pixman             libpixman-1-dev         pixman-devel             pixman-devel
-qt                 pkgconfig(Qt6Widgets)                 qt6-base           qt6-base-dev            qt6-base-devel           qt6-base-devel
-qt-wayland         qt6-qtwayland                         qt6-wayland        qt6-wayland            qt6-wayland              qt6-wayland
-qt-images          qt6-qtimageformats                    qt6-imageformats   qt6-image-formats-plugins qt6-imageformats     qt6-imageformats
-jsoncpp            pkgconfig(jsoncpp)                    jsoncpp            libjsoncpp-dev          libjsoncpp-devel         jsoncpp-devel
-tomlplusplus       pkgconfig(tomlplusplus)               tomlplusplus       libtomlplusplus-dev     tomlplusplus-devel      tomlplusplus-devel
-xwayland           xorg-x11-server-Xwayland              xorg-xwayland      xwayland               xwayland                  xorg-server-xwayland
-gio                glib2                                 glib2              libglib2.0-bin          glib2-tools              glib
-python             python3                               python             python3                python3                  python3
+# capability       Fedora (virtual provides)             Arch               Debian/Ubuntu          openSUSE                 Void Alpine Gentoo Nix
+cc                 gcc                                   gcc                gcc                    gcc                      gcc  gcc  sys-devel/gcc  gcc
+cxx                gcc-c++                               gcc                g++                    gcc-c++                  gcc  g++  sys-devel/gcc  gcc
+cmake              cmake                                 cmake              cmake                  cmake                    cmake  cmake  dev-build/cmake  cmake
+ninja              ninja-build                           ninja              ninja-build            ninja                    ninja  ninja  dev-build/ninja  ninja
+pkgconfig          pkgconf-pkg-config                    pkgconf            pkg-config             pkg-config               pkg-config  pkgconf  dev-build/pkgconf  pkg-config
+wlroots            pkgconfig(wlroots-0.20)               wlroots0.20        libwlroots-0.20-dev     wlroots-devel            wlroots-devel  -  -  wlroots_0_20
+wayland            pkgconfig(wayland-client)             wayland            libwayland-dev          wayland-devel            wayland-devel  wayland-dev  dev-libs/wayland  wayland
+protocols          wayland-protocols                     wayland-protocols  wayland-protocols       wayland-protocols-devel  wayland-protocols  wayland-protocols  dev-libs/wayland-protocols  wayland-protocols
+wlr-protocols      wlr-protocols-devel                   wlr-protocols      -                      -                        -  -  -  wlr-protocols
+xkbcommon          pkgconfig(xkbcommon)                  libxkbcommon       libxkbcommon-dev        libxkbcommon-devel       libxkbcommon-devel  libxkbcommon-dev  x11-libs/libxkbcommon  libxkbcommon
+libinput           pkgconfig(libinput)                   libinput           libinput-dev            libinput-devel           libinput-devel  libinput-dev  dev-libs/libinput  libinput
+pixman             pkgconfig(pixman-1)                   pixman             libpixman-1-dev         pixman-devel             pixman-devel  pixman-dev  x11-libs/pixman  pixman
+qt                 pkgconfig(Qt6Widgets)                 qt6-base           qt6-base-dev            qt6-base-devel           qt6-base-devel  qt6-qtbase-dev  dev-qt/qtbase:6  qt6.qtbase
+qt-wayland         qt6-qtwayland                         qt6-wayland        qt6-wayland            qt6-wayland              qt6-wayland  qt6-qtwayland  dev-qt/qtwayland:6  qt6.qtwayland
+qt-images          qt6-qtimageformats                    qt6-imageformats   qt6-image-formats-plugins qt6-imageformats     qt6-imageformats  qt6-qtimageformats  dev-qt/qtimageformats:6  qt6.qtimageformats
+jsoncpp            pkgconfig(jsoncpp)                    jsoncpp            libjsoncpp-dev          libjsoncpp-devel         jsoncpp-devel  jsoncpp-dev  dev-libs/jsoncpp  jsoncpp
+tomlplusplus       pkgconfig(tomlplusplus)               tomlplusplus       libtomlplusplus-dev     tomlplusplus-devel      tomlplusplus-devel  tomlplusplus-dev  dev-libs/tomlplusplus  tomlplusplus
+xwayland           xorg-x11-server-Xwayland              xorg-xwayland      xwayland               xwayland                  xorg-server-xwayland  xwayland  x11-base/xwayland  xwayland
+gio                glib2                                 glib2              libglib2.0-bin          glib2-tools              glib  glib  dev-libs/glib  glib
+python             python3                               python             python3                python3                  python3  python3  dev-lang/python  python3
+git git git git git git git dev-vcs/git git
+cargo cargo rust cargo cargo rust cargo dev-lang/rust cargo
+rustc rust rust rustc rust rust rust dev-lang/rust rustc
+gtk3 gtk3-devel gtk3 libgtk-3-dev gtk3-devel gtk+3-devel gtk+3.0-dev x11-libs/gtk+:3 gtk3
+zlib zlib-ng-compat-devel|zlib-devel zlib zlib1g-dev zlib-devel zlib-devel zlib-dev sys-libs/zlib zlib
+drm pkgconfig(libdrm) libdrm libdrm-dev libdrm-devel libdrm-devel libdrm-dev x11-libs/libdrm libdrm
+lock util-linux util-linux util-linux util-linux util-linux util-linux sys-apps/util-linux util-linux
+dbus-env dbus-tools dbus dbus-bin dbus-1 dbus dbus sys-apps/dbus dbus
+portal xdg-desktop-portal xdg-desktop-portal xdg-desktop-portal xdg-desktop-portal xdg-desktop-portal xdg-desktop-portal sys-apps/xdg-desktop-portal xdg-desktop-portal
+portal-gtk xdg-desktop-portal-gtk xdg-desktop-portal-gtk xdg-desktop-portal-gtk xdg-desktop-portal-gtk xdg-desktop-portal-gtk xdg-desktop-portal-gtk sys-apps/xdg-desktop-portal-gtk xdg-desktop-portal-gtk
+portal-wlr xdg-desktop-portal-wlr xdg-desktop-portal-wlr xdg-desktop-portal-wlr xdg-desktop-portal-wlr xdg-desktop-portal-wlr xdg-desktop-portal-wlr gui-libs/xdg-desktop-portal-wlr xdg-desktop-portal-wlr
+pipewire pipewire pipewire pipewire pipewire pipewire pipewire media-video/pipewire pipewire
+wireplumber wireplumber wireplumber wireplumber wireplumber wireplumber wireplumber media-video/wireplumber wireplumber
+slurp slurp slurp slurp slurp slurp slurp gui-apps/slurp slurp
+pactl pulseaudio-utils libpulse pulseaudio-utils pulseaudio-utils pulseaudio-utils pulseaudio-utils media-libs/libpulse libpulseaudio

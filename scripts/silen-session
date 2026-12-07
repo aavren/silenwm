@@ -21,7 +21,17 @@ if [ ! -x "$bindir/silen-panel" ] || [ ! -x "$bindir/silen-launcher" ]; then
     printf '%s\n' 'The SilenWM shell is missing from this installation.' >&2
     exit 1
 fi
-export PATH="$bindir:$PATH"
+export PATH="$bindir:${HOME:?}/.local/bin:$PATH:/usr/local/bin:/usr/bin"
+sharedir=$bindir/share
+if [ ! -d "$sharedir" ]; then
+    sharedir=$(CDPATH= cd -- "$bindir/../share" 2>/dev/null && pwd) || sharedir=
+fi
+if [ -n "$sharedir" ]; then
+    export XDG_DATA_DIRS="$sharedir:${XDG_DATA_DIRS:-/usr/local/share:/usr/share}"
+    if [ -r "$sharedir/silenwm/silenwm.toml" ]; then
+        export SILENWM_DEFAULT_CONFIG="$sharedir/silenwm/silenwm.toml"
+    fi
+fi
 export XDG_CURRENT_DESKTOP=SilenWM XDG_SESSION_DESKTOP=SilenWM XDG_SESSION_TYPE=wayland
 export SILENWM_MANAGED_SESSION=1
 unset SILENWM_SOCKET

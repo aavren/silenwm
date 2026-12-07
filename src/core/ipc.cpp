@@ -227,7 +227,7 @@ std::string IpcServer::process_line(const std::string& line) {
     }
 
     const std::string command = root.get("command", "").asString();
-    log_info("IPC command: {}", command);
+    log_debug("IPC command: {}", command);
     bool ok = false;
     std::string response;
 
@@ -242,6 +242,8 @@ std::string IpcServer::process_line(const std::string& line) {
     }
     if (command == "set_settings") {
         ok = compositor_->set_settings(root["changes"], response);
+    } else if (command == "identify_outputs") {
+        ok = compositor_->identify_outputs();
     } else if (command == "try_display") {
         ok = compositor_->try_display(root, response);
     } else if (command == "confirm_display" || command == "revert_display") {
@@ -262,8 +264,13 @@ std::string IpcServer::process_line(const std::string& line) {
     } else if (command == "move_window_to_workspace") {
         ok = compositor_->move_view_to_workspace(root.get("id", 0).asInt(),
                                                  root.get("index", -1).asInt());
+    } else if (command == "screenshot") {
+        ok = root["mode"].isString() && compositor_->screenshot(root["mode"].asString(), response);
+    } else if (command == "open_switcher") {
+        ok = compositor_->open_switcher();
     } else if (command == "open_launcher") {
         ok = compositor_->open_launcher();
+        if (!ok) response = "Could not start the configured launcher. Verify Nocturne with just check or just install.";
     } else if (command == "launch") {
         ok = compositor_->launch(root.get("exec", "").asString());
     } else if (command == "reload_config") {

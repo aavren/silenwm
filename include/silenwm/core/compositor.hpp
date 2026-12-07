@@ -43,6 +43,9 @@ public:
     bool focus_workspace(int index, const std::string& output_name);
     bool move_view_to_workspace(int id, int index);
     bool open_launcher();
+    bool open_switcher();
+    bool identify_outputs();
+    bool screenshot(const std::string& mode, std::string& error);
     bool launch(const std::string& command);
     void quit();
 

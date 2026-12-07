@@ -15,8 +15,11 @@ State snapshots include version, Git revision, wlroots version, backend, rendere
 | `focus_workspace` | Integer `index`, optional output name `output` | `silenctl focus-workspace INDEX [OUTPUT]` |
 | `move_window_to_workspace` | Integer `id` and `index` | `silenctl move-window-to-workspace ID INDEX` |
 | `open_launcher` | | `silenctl open-launcher` |
+| `open_switcher` | | `silenctl open-switcher` |
+| `screenshot` | `mode` is `region`, `monitor`, `all`, `window`, or `cancel` | `silenctl screenshot MODE` |
+| `identify_outputs` | | |
 | `launch` | String `exec` | `silenctl launch 'COMMAND'` |
-| `try_display` | `output`, `scale`, `x`, `y`, `transform`, optional `mode` object with `width`, `height`, `refresh_mhz` | |
+| `try_display` | `output`, `scale`, `x`, `y`, `transform`, optional `mode` object with `width`, `height`, `refresh_mhz`, plus optional `adaptive_sync` when supported | |
 | `confirm_display`, `revert_display` | | |
 | `record_shortcut` | Boolean `active`. Temporarily suspends global shortcuts with Silen Settings focused. | |
 | `reload_config` | | `silenctl reload-config` |
@@ -27,3 +30,5 @@ Control replies contain `ok` and an `error` on failure. `set_settings` applies a
 Display trials accept one active output at a time and expire after 15 seconds. Only advertised modes with a restorable previous mode are available for runtime mode changes. Enable/disable is outside the trial API. `confirm_display` writes the accepted setup as a named monitor rule and `revert_display` restores the previous settings.
 
 `launch` runs commands as the session user through `/bin/sh -c`, with the current SilenWM environment. Its reply reports process startup, and the child's eventual exit status is independent of the reply. Settings requests never execute command text while validating keyboard shortcuts.
+
+The state exposes `screenshot_selecting` for interactive capture and increments `screenshot_serial` after a successful capture. Image data is transferred through the Wayland clipboard as `image/png`, outside the JSON IPC stream. Snapshot windows have a `manageable` flag. Dock and switcher clients use it to exclude Nocturne and XWayland override-redirect surfaces.

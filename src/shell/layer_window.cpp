@@ -310,7 +310,8 @@ struct LayerWindow::Impl {
             top = std::min(top, std::max(0, dimensions.height() - PanelConfig::defaultHeight - requested.height()));
             side = std::min(side, std::max(0, dimensions.width() - ShellMetrics::Dock::width - requested.width()));
         }
-        zwlr_layer_surface_v1_set_margin(layer, top, options.fromLeft ? 0 : side, 0,
+        const bool bottom = options.role == Role::Notification && options.edge == Qt::BottomEdge;
+        zwlr_layer_surface_v1_set_margin(layer, bottom ? 0 : top, options.fromLeft ? 0 : side, bottom ? top : 0,
                                         options.fromLeft ? side : 0);
     }
 
@@ -414,6 +415,18 @@ struct LayerWindow::Impl {
             zone = -1;
             name = "silen-wallpaper";
             break;
+        case Role::Notification:
+            level = ZWLR_LAYER_SHELL_V1_LAYER_OVERLAY;
+            anchor = (options.edge == Qt::BottomEdge ? ZWLR_LAYER_SURFACE_V1_ANCHOR_BOTTOM : ZWLR_LAYER_SURFACE_V1_ANCHOR_TOP)
+                | (options.fromLeft ? ZWLR_LAYER_SURFACE_V1_ANCHOR_LEFT : ZWLR_LAYER_SURFACE_V1_ANCHOR_RIGHT);
+            name = "silen-notification";
+            requested = menuSize(known);
+            break;
+        case Role::Identify:
+            level = ZWLR_LAYER_SHELL_V1_LAYER_OVERLAY;
+            name = "silen-identify";
+            requested = options.size;
+            break;
         case Role::Menu:
         case Role::Tooltip:
             level = ZWLR_LAYER_SHELL_V1_LAYER_OVERLAY;
@@ -433,7 +446,8 @@ struct LayerWindow::Impl {
         applyMargins(known);
         zwlr_layer_surface_v1_set_exclusive_zone(layer, zone);
         zwlr_layer_surface_v1_set_keyboard_interactivity(layer, interactivity);
-        if (options.role == Role::Tooltip || options.role == Role::Background) {
+        if (options.role == Role::Tooltip || options.role == Role::Background ||
+            options.role == Role::Notification || options.role == Role::Identify) {
             auto* input = wl_compositor_create_region(compositor);
             wl_surface_set_input_region(surface, input);
             wl_region_destroy(input);
@@ -465,7 +479,7 @@ struct LayerWindow::Impl {
         }
         if (matching >= 2 || buffers.size() >= 4) return nullptr;
 
-        auto buffer = createBuffer(pixels, options.role != Role::Panel);
+        auto buffer = createBuffer(pixels, true);
         if (!buffer) return nullptr;
         wl_buffer_add_listener(buffer->proxy, &bufferListener, buffer.get());
         return buffers.emplace_back(std::move(buffer)).get();
@@ -517,9 +531,8 @@ struct LayerWindow::Impl {
         }
         painted = true;
         QImage image(static_cast<uchar*>(buffer->mapping), pixels.width(), pixels.height(),
-                     pixels.width() * 4, options.role == Role::Panel ? QImage::Format_RGB32
-                                                                    : QImage::Format_ARGB32_Premultiplied);
-        if (options.role != Role::Panel) image.fill(Qt::transparent);
+                     pixels.width() * 4, QImage::Format_ARGB32_Premultiplied);
+        image.fill(Qt::transparent);
         image.setDevicePixelRatio(scale);
         QPainter painter(&image);
         painter.save();

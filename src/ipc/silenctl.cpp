@@ -1,4 +1,5 @@
 #include <json/json.h>
+#include "silenwm/version.hpp"
 
 #include <cerrno>
 #include <charconv>
@@ -24,6 +25,8 @@ constexpr std::string_view usage = R"(Usage: silenctl [--socket PATH] COMMAND
   settings
   set-settings '{"panel":{"height":32}}'
   open-launcher
+  open-switcher
+  screenshot region|monitor|window|all|cancel
   focus-window ID
   close-window ID
   toggle-floating ID
@@ -95,8 +98,14 @@ Json::Value request_from(const std::vector<std::string_view>& args) {
                                  command == "quit" ? "quit" : "reload_config";
             return request;
         }
-        if (args.size() == 1 && (command == "settings" || command == "open-launcher")) {
-            request["command"] = command == "settings" ? "get_settings" : "open_launcher";
+        if (args.size() == 1 && (command == "settings" || command == "open-launcher" || command == "open-switcher")) {
+            request["command"] = command == "settings" ? "get_settings" :
+                command == "open-switcher" ? "open_switcher" : "open_launcher";
+            return request;
+        }
+        if (args.size() == 2 && command == "screenshot") {
+            request["command"] = "screenshot";
+            request["mode"] = std::string(args[1]);
             return request;
         }
         if (args.size() == 2 && command == "set-settings") {
@@ -209,6 +218,12 @@ int receive_reply(int fd, bool want_state) {
 int main(int argc, char** argv) {
     try {
         std::vector<std::string_view> args(argv + 1, argv + argc);
+        if (args.size() == 1 && args[0] == "--version") {
+            std::cout << "silenctl " << silenwm::build::version;
+            if (silenwm::build::revision[0]) std::cout << " (" << silenwm::build::revision << ')';
+            std::cout << '\n';
+            return 0;
+        }
         if (args.size() == 1 && (args[0] == "--help" || args[0] == "-h")) {
             std::cout << usage;
             return 0;

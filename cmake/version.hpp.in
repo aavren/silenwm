@@ -1,0 +1,9 @@
+#pragma once
+
+namespace silenwm::build {
+
+inline constexpr char version[] = "@PROJECT_VERSION@";
+inline constexpr char revision[] = "@SILENWM_REVISION@";
+inline constexpr char type[] = SILENWM_BUILD_TYPE;
+
+} // namespace silenwm::build

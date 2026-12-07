@@ -9,6 +9,7 @@ inner_gap = 6
 
 [appearance]
 border_width = 2
+inactive_border_width = 2
 focused_border = "#A6ACB4"
 unfocused_border = "#303236"
 background = "#08090A"
@@ -24,6 +25,8 @@ wallpaper_mode = "fill"
 [keybindings]
 terminal = "Super+Return"
 launcher = "Super+Space"
+switcher = "Super+Tab"
+screenshot = "Super+Shift+S"
 close_window = "Super+Q"
 toggle_floating = "Super+V"
 toggle_fullscreen = "Super+F"
@@ -108,6 +111,7 @@ animation_duration = 150
 [panel]
 position = "top"
 height = 28
+opacity = 100
 width = 0
 visible = true
 auto_hide = false
@@ -115,6 +119,7 @@ show_empty_workspaces = false
 show_window_title = false
 show_date = true
 clock_format = "HH:mm"
+date_format = "ddd d MMM"
 workspace_style = "filled"
 modules = ["workspaces", "clock", "network", "audio", "battery", "tray", "session"]
 
@@ -123,7 +128,12 @@ visible = true
 position = "left"
 icon_size = 28
 auto_hide = false
-pinned_apps = []
+reserve = true
+all_outputs = false
+opacity = 100
+radius = 3
+spacing = 12
+indicator = "dots"
 
 [startup]
 # Applications started once after the SilenWM session is ready.
@@ -135,3 +145,17 @@ enabled = false
 shell = true
 duration = 150
 easing = "ease-out"
+
+[screenshots]
+clipboard = true
+save = false
+directory = ""
+filename = "Screenshot-%Y-%m-%d_%H-%M-%S"
+notification = false
+sound = false
+
+[notifications]
+visible = true
+do_not_disturb = false
+timeout = 5000
+position = "top-right"

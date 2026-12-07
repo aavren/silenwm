@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.25)
-project(silenwm VERSION 0.2.0 LANGUAGES C CXX
+project(silenwm VERSION 1.0.0 LANGUAGES C CXX
     DESCRIPTION "SilenWM - A tiling-first Wayland desktop")
 
 set(CMAKE_CXX_STANDARD 23)
@@ -9,6 +9,20 @@ set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
 include(GNUInstallDirs)
 include(CTest)
+option(SILENWM_SANITIZERS "Enable AddressSanitizer and UndefinedBehaviorSanitizer" OFF)
+if(SILENWM_SANITIZERS)
+    if(NOT CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+        message(FATAL_ERROR "SILENWM_SANITIZERS requires GCC or Clang")
+    endif()
+    add_compile_options(-fsanitize=address,undefined -fno-omit-frame-pointer)
+    add_link_options(-fsanitize=address,undefined)
+endif()
+execute_process(COMMAND git rev-parse --short HEAD WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
+    OUTPUT_VARIABLE SILENWM_REVISION OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
+configure_file(cmake/version.hpp.in generated/silenwm/version.hpp @ONLY)
+add_library(silenwm_version INTERFACE)
+target_include_directories(silenwm_version INTERFACE "${CMAKE_CURRENT_BINARY_DIR}/generated")
+target_compile_definitions(silenwm_version INTERFACE SILENWM_BUILD_TYPE="$<CONFIG>")
 find_package(PkgConfig REQUIRED)
 pkg_check_modules(JSONCPP REQUIRED IMPORTED_TARGET jsoncpp)
 
@@ -28,7 +42,7 @@ if(BUILD_TESTING)
 endif()
 
 add_executable(silenctl src/ipc/silenctl.cpp)
-target_link_libraries(silenctl PRIVATE PkgConfig::JSONCPP)
+target_link_libraries(silenctl PRIVATE PkgConfig::JSONCPP silenwm_version)
 target_compile_options(silenctl PRIVATE -Wall -Wextra)
 install(TARGETS silenctl RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
 
@@ -45,7 +59,7 @@ if(SILENWM_BUILD_COMPOSITOR OR SILENWM_BUILD_SHELL)
 
     add_library(silenwm_common STATIC src/common/config.cpp src/common/logging.cpp src/common/settings.cpp)
     target_include_directories(silenwm_common PUBLIC include)
-    target_link_libraries(silenwm_common PUBLIC tomlplusplus::tomlplusplus
+    target_link_libraries(silenwm_common PUBLIC tomlplusplus::tomlplusplus silenwm_version
         PRIVATE Threads::Threads PkgConfig::XKBCOMMON
         PUBLIC PkgConfig::JSONCPP)
     target_compile_definitions(silenwm_common PRIVATE SILENWM_HAS_SHELL=$<BOOL:${SILENWM_BUILD_SHELL}>)
@@ -60,6 +74,8 @@ if(SILENWM_BUILD_COMPOSITOR)
     pkg_check_modules(WAYLAND_SERVER REQUIRED IMPORTED_TARGET wayland-server)
     pkg_check_modules(LIBINPUT REQUIRED IMPORTED_TARGET libinput)
     pkg_check_modules(PIXMAN REQUIRED IMPORTED_TARGET pixman-1)
+    pkg_check_modules(DRM REQUIRED IMPORTED_TARGET libdrm)
+    find_package(ZLIB REQUIRED)
 
     pkg_get_variable(WLROOTS_HAS_XWAYLAND wlroots-0.20 have_xwayland)
     if(WLROOTS_HAS_XWAYLAND STREQUAL "false")
@@ -100,17 +116,25 @@ if(SILENWM_BUILD_COMPOSITOR)
         src/main.cpp
         src/core/compositor.cpp
         src/core/ipc.cpp
+        src/core/screenshot.cpp
         "${LAYER_SHELL_HEADER}")
-    execute_process(COMMAND git rev-parse --short HEAD WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
-        OUTPUT_VARIABLE SILENWM_REVISION OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
     target_compile_definitions(silenwm PRIVATE WLR_USE_UNSTABLE
-        SILENWM_REVISION="${SILENWM_REVISION}" SILENWM_WLROOTS_VERSION="${WLROOTS_VERSION}")
-    target_compile_options(silenwm PRIVATE -Wall -Wextra -Wno-unused-parameter)
+        SILENWM_WLROOTS_VERSION="${WLROOTS_VERSION}")
+    target_compile_options(silenwm PRIVATE -Wall -Wextra)
     target_include_directories(silenwm PRIVATE "${GEN_DIR}")
     target_link_libraries(silenwm PRIVATE
         silenwm_common silenwm_tiling
         PkgConfig::WLROOTS PkgConfig::WAYLAND_SERVER PkgConfig::XKBCOMMON
-        PkgConfig::LIBINPUT PkgConfig::PIXMAN PkgConfig::JSONCPP)
+        PkgConfig::LIBINPUT PkgConfig::PIXMAN PkgConfig::DRM PkgConfig::JSONCPP ZLIB::ZLIB)
+
+    if(BUILD_TESTING)
+        add_executable(silenwm-screenshot-test tests/screenshot.cpp src/core/screenshot.cpp)
+        target_compile_definitions(silenwm-screenshot-test PRIVATE WLR_USE_UNSTABLE)
+        target_include_directories(silenwm-screenshot-test PRIVATE "${GEN_DIR}" src/core)
+        target_link_libraries(silenwm-screenshot-test PRIVATE PkgConfig::WLROOTS PkgConfig::WAYLAND_SERVER
+            PkgConfig::PIXMAN PkgConfig::DRM ZLIB::ZLIB)
+        add_test(NAME screenshot COMMAND silenwm-screenshot-test)
+    endif()
 
     install(TARGETS silenwm RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
     install(FILES config/silenwm.toml DESTINATION ${CMAKE_INSTALL_DATADIR}/silenwm)
@@ -136,6 +160,7 @@ if(SILENWM_BUILD_SHELL)
     if(SILENWM_BUILD_COMPOSITOR)
         install(PROGRAMS scripts/silen-session scripts/silen-autostart DESTINATION ${CMAKE_INSTALL_BINDIR})
         install(FILES config/silenwm.desktop DESTINATION ${CMAKE_INSTALL_DATADIR}/wayland-sessions)
+        install(FILES config/silenwm-portals.conf DESTINATION ${CMAKE_INSTALL_DATADIR}/xdg-desktop-portal)
     endif()
 endif()
 

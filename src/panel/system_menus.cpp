@@ -36,20 +36,6 @@ QStringList lines(const QString& text) {
     return text.split(u'\n', Qt::SkipEmptyParts);
 }
 
-int volume(const QJsonObject& device) {
-    const auto channels = device.value(QStringLiteral("volume")).toObject();
-    int total = 0, count = 0;
-    for (const auto& channel : channels) {
-        auto percentage = channel.toObject().value(QStringLiteral("value_percent")).toString();
-        if (!percentage.endsWith(u'%')) continue;
-        percentage.chop(1);
-        bool valid;
-        const int value = percentage.toInt(&valid);
-        if (valid) { total += value; ++count; }
-    }
-    return count ? total / count : -1;
-}
-
 } // namespace
 
 SystemMenus::SystemMenus(const ShellTheme& theme, PanelStatus& status, IpcClient& ipc)
@@ -300,20 +286,16 @@ SystemMenus::Rows SystemMenus::audioRows() {
                 mutate(pactl_, {QStringLiteral("set-default-") + deviceType, name});
             };
             row.closeOnClick = false;
-            if (current) {
-                const auto percent = volume(device);
+            if (const auto level = audioLevel(device); current && level) {
                 const auto title = input ? QStringLiteral("Microphone volume") : QStringLiteral("Output volume");
-                if (percent >= 0) {
-                    ShellMenu::Row slider{title, {}, {}, percent};
-                    if (!nested_) slider.setLevel = [this, deviceType, name](int level) {
-                        mutate(pactl_, {QStringLiteral("set-") + deviceType + QStringLiteral("-volume"),
-                                        name, QStringLiteral("%1%").arg(level)});
-                    };
-                    rows.append(std::move(slider));
-                }
-                const bool muted = device.value(QStringLiteral("mute")).toBool();
+                ShellMenu::Row slider{title, {}, {}, level->percent};
+                if (!nested_) slider.setLevel = [this, deviceType, name](int percent) {
+                    mutate(pactl_, {QStringLiteral("set-") + deviceType + QStringLiteral("-volume"),
+                                    name, QStringLiteral("%1%").arg(percent)});
+                };
+                rows.append(std::move(slider));
                 ShellMenu::Row mute{input ? QStringLiteral("Microphone") : QStringLiteral("Output"),
-                                    muted ? QStringLiteral("Muted") : QStringLiteral("Unmuted")};
+                                    level->muted ? QStringLiteral("Muted") : QStringLiteral("Unmuted")};
                 if (!nested_) mute.action = [this, deviceType, name] {
                     mutate(pactl_, {QStringLiteral("set-") + deviceType + QStringLiteral("-mute"), name, "toggle"});
                 };

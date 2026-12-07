@@ -1,12 +1,13 @@
 #include "silenwm/common/config.hpp"
-#include "silenwm/panel/dock_pins.hpp"
 #include "silenwm/panel/model.hpp"
+#include "silenwm/shell/audio.hpp"
 #include "silenwm/shell/theme.hpp"
 #include "silenwm/shell/windows.hpp"
 
 #include <QCoreApplication>
 #include <QEventLoop>
 #include <QFile>
+#include <QJsonArray>
 #include <QJsonDocument>
 #include <QTemporaryDir>
 #include <QTimer>
@@ -27,6 +28,18 @@ void check(bool condition, const char* message) {
 
 int main(int argc, char** argv) {
     QCoreApplication app(argc, argv);
+    using silenwm::AudioGlyph;
+    const auto stereo = QJsonDocument::fromJson(R"({"mute":false,"volume":{
+        "front-left":{"value_percent":" 18%"}, "front-right":{"value_percent":"42%"}}})").object();
+    check(silenwm::audioLevel(stereo) == silenwm::AudioLevel{30, false}, "stereo sink should average channels");
+    check(silenwm::audioGlyph(silenwm::audioLevel(stereo)) == AudioGlyph::Low, "low output level used the wrong glyph");
+    check(silenwm::audioGlyph(silenwm::AudioLevel{50, false}) == AudioGlyph::Medium, "medium glyph");
+    check(silenwm::audioGlyph(silenwm::AudioLevel{85, false}) == AudioGlyph::High, "high glyph");
+    check(silenwm::audioGlyph(silenwm::AudioLevel{0, false}) == AudioGlyph::Zero, "zero does not indicate mute");
+    check(silenwm::audioGlyph(silenwm::AudioLevel{85, true}) == AudioGlyph::Muted, "real sink mute overrides volume");
+    auto unknown = stereo;
+    unknown.remove("mute");
+    check(silenwm::audioGlyph(silenwm::audioLevel(unknown)) == AudioGlyph::Unavailable, "missing mute data is unavailable");
     const auto source = QJsonDocument::fromJson(R"({
         "outputs": [{"name": "left"}, {"name": "right", "focused": true}],
         "workspaces": [
@@ -89,17 +102,14 @@ int main(int argc, char** argv) {
           "dock configuration did not retain visibility, auto-hide, and pins");
     check(!sessionConfig.get().animations.shell, "shell animations must support a separate opt-out");
 
-    const auto pinPath = directory.filePath(QStringLiteral("dock.json"));
-    const silenwm::DockPins pins(pinPath, {QStringLiteral("org.example.Pin.desktop")});
-    check(pins.items() == QStringList{QStringLiteral("org.example.pin")},
-          "the dock pin store did not recognize the configured desktop ID");
-    check(pins.setPinned(QStringLiteral("ORG.Example.Pin"), false) &&
-          pins.setPinned(QStringLiteral("org.example.Term.desktop"), true), "dock pin changes were not saved");
-    const silenwm::DockPins reloaded(pinPath, {QStringLiteral("org.example.Pin"), QStringLiteral("org.example.New")});
-    check(reloaded.items() == QStringList{QStringLiteral("org.example.new"), QStringLiteral("org.example.term")},
-          "dock pin choices must survive a restart and merge with new configured defaults");
-    check(reloaded.setPinned(QStringLiteral("org.example.Term"), false) &&
-          reloaded.items() == QStringList{QStringLiteral("org.example.new")}, "unpin did not remove a UI-added pin");
+    const QJsonObject running{{"windows", QJsonArray{
+        QJsonObject{{"id", 1}, {"app_id", "org.example.App"}, {"manageable", true}, {"focused", true}},
+        QJsonObject{{"id", 2}, {"app_id", "nocturne-launcher"}, {"manageable", false}},
+        QJsonObject{{"id", 3}, {"app_id", "legacy-app"}}
+    }}};
+    const auto dockWindows = silenwm::runningWindows(running);
+    check(dockWindows.size() == 2 && dockWindows.front().id == 1, "exclude shell windows and keep focused tasks first");
+    check(silenwm::runningWindows({}).isEmpty(), "empty state has no dock tasks");
 
     check(config.panel.position == silenwm::PanelConfig::Position::Top && config.panel.height == 28,
           "top bar defaults are wrong");

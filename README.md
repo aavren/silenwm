@@ -1,6 +1,6 @@
 # SilenWM
 
-SilenWM is a tiling-first Wayland compositor and desktop shell for Silen Linux Event Horizon and other Linux distributions. It uses C++23, wlroots 0.20 and Qt 6. The session includes the Silen Panel, vertical application dock, Silen Launcher and Silen Settings.
+SilenWM is a tiling-first Wayland compositor and desktop shell for Silen Linux Event Horizon and other Linux distributions. It uses C++23, wlroots 0.20 and Qt 6. The session includes the Silen Panel, running-applications dock, Nocturne, Silen Settings and native screenshots.
 
 ## Install and launch
 
@@ -10,9 +10,9 @@ Run from the repository root as your regular user with `just` installed.
 just install
 ```
 
-The installer checks capabilities, presents a package transaction when dependencies are missing, builds, runs CTest and installs the desktop under `/usr`. Package installation and system file installation use standard `sudo` authorization. Select **SilenWM** in your display manager to launch the complete session.
+The installer checks capabilities, presents a package transaction when dependencies are missing, provisions the pinned Nocturne launcher, builds, runs CTest and installs the desktop under `/usr`. Package installation and system file installation use standard `sudo` authorization. Select **SilenWM** in your display manager to launch the complete session.
 
-The Fedora package mapping is the primary target. Arch has published packages for the critical wlroots and protocol requirements. Other distribution mappings are provisional. See [Dependencies](docs/dependencies.md) and [Installation](docs/installation.md).
+The installer detects multiple distribution families. The verified build and nested session use Fedora-based Silen Linux. Other mappings and package transaction limits are documented separately. See [Dependencies](docs/dependencies.md) and [Installation](docs/installation.md).
 
 ## Development
 
@@ -27,7 +27,7 @@ Run `just run` from a Wayland terminal to open a complete nested session. The de
 
 | Command | Purpose |
 | --- | --- |
-| `just deps` | Check and install missing capabilities using supported package mappings. |
+| `just deps` | Check and install missing capabilities, including Nocturne prerequisites when needed. |
 | `just check` | Check build and desktop dependencies without a package transaction. |
 | `just build` | Configure and incrementally build the full desktop with CMake and Ninja. |
 | `just test` | Build and run the automated test suite. |
@@ -49,14 +49,15 @@ Use `-DSILENWM_BUILD_SHELL=OFF` for a compositor build without Qt. Disabling bot
 
 ## Use the desktop
 
-- **Super+Space** or the Silen pulsar button opens the launcher. It searches running windows, installed applications and Flatpak exports. Use arrows, Enter, Escape, **Ctrl+1–9** and **Ctrl+R** for app catalog refresh.
-- **Super+I** opens Silen Settings. In **Appearance**, put images in `~/Pictures/Wallpapers/` and click a thumbnail to apply it immediately. Set the fitting mode or choose a specific output. A missing or unreadable image shows the configured solid background.
+- **Super+Space** opens [Nocturne](docs/nocturne.md) for application and Flatpak search. **Super+Tab** opens the native running-window switcher.
+- **Super+I** opens Silen Settings. In **Wallpaper**, put images in `~/Pictures/Wallpapers/` and click a thumbnail to apply it immediately. Set the fitting mode or choose a specific output. A missing or unreadable image shows the configured solid background.
 - **Super+Enter** launches the configured terminal. **Super+Q** closes a window, **Super+V** toggles floating and **Super+F** toggles fullscreen.
 - **Super+H/J/K/L** focuses by direction. Add **Shift** to swap tiled windows. Add **Ctrl** to adjust the active master split or resize a floating window. **Super+left drag** moves floating windows and **Super+right drag** resizes them.
 - Use **Super+1–9** to change workspaces, and add **Shift** to move a window to another workspace. The panel workspace indicators follow compositor state.
-- Click a dock application to launch or cycle its windows, middle-click to close a window, and right-click for pinning and per-window actions. The launcher-only dock stays compact and releases the work-area reservation when the final application leaves.
+- **Super+Shift+S** selects a screenshot region. Drag to capture and copy it as a PNG, or press Escape to cancel. Settings also supports monitor, window-area and all-output captures.
+- Click a running application in the dock to focus it or choose from its windows. Middle-click closes its focused or first window, and right-click opens window actions. The dock disappears when the last window closes.
 
-Configuration lives in `$XDG_CONFIG_HOME/silenwm/config.toml` or `~/.config/silenwm/config.toml`. Live settings persist through the compositor's IPC and TOML transaction. The dock uses its existing per-session pin profile in `$XDG_STATE_HOME/silenwm` or `~/.local/state/silenwm`.
+Configuration lives in `$XDG_CONFIG_HOME/silenwm/config.toml` or `~/.config/silenwm/config.toml`. Live settings persist through the compositor's IPC and TOML transaction.
 
 ## Verify a live session
 
@@ -68,6 +69,6 @@ python3 tests/session-smoke.py build-dev --backend wayland --shell --idle \
   --client 'kitty -o linux_display_server=wayland -o allow_remote_control=no'
 ```
 
-The smoke test checks managed session startup and crash recovery, IPC settings, shell reservations, native Settings mapping, tiling, fullscreen, focus, display trials and wallpaper persistence across a session restart. For interactive and hardware verification, see [Settings](docs/settings.md) and [Handoff](HANDOFF.md).
+The smoke test checks managed session startup and crash recovery, shell geometry, window focus, wallpaper and style changes, output identification, display rollback, screenshot pixels and clipboard transfer. It uses installed Nocturne when found, or a GTK3 fixture with the upstream identity when PyGObject is available. For interactive and hardware verification, see [Settings](docs/settings.md) and [Handoff](HANDOFF.md).
 
 See the [IPC reference](IPC.md), [Installation](docs/installation.md), [Dependencies](docs/dependencies.md) and [Roadmap](ROADMAP.md).

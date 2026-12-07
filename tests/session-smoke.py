@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import signal
 import shlex
+import shutil
 import socket
 import subprocess
 import struct
@@ -113,6 +114,20 @@ def smoke(args):
         env["XDG_DATA_DIRS"] = str(data) + ":" + env.get("XDG_DATA_DIRS", "/usr/local/share:/usr/share")
         image = runtime / "home/Pictures/Wallpapers/Smoke.png"
         make_wallpaper(image)
+        nocturne_fixture = False
+        has_nocturne = shutil.which("nocturne-launcher", path=env["PATH"]) is not None
+        if args.shell and not has_nocturne:
+            available = subprocess.run(["python3", "-c",
+                "import gi; gi.require_version('Gtk', '3.0'); from gi.repository import Gtk"],
+                capture_output=True, env=env).returncode == 0
+            if available:
+                fixture = runtime / "bin/nocturne-launcher"
+                fixture.parent.mkdir()
+                shutil.copyfile(Path(__file__).with_name("nocturne-fixture.py"), fixture)
+                fixture.chmod(0o755)
+                env["PATH"] = str(fixture.parent) + ":" + env["PATH"]
+                nocturne_fixture = True
+                has_nocturne = True
         executable = build / ("silen-session" if args.shell else "silenwm")
         with (runtime / "compositor.log").open("w+") as log:
             compositor = subprocess.Popen([executable], env=env, stdout=log,
@@ -130,6 +145,19 @@ def smoke(args):
 
             def state():
                 return ctl("state")
+
+            def verify_capture():
+                client = Path(args.capture_probe) if args.capture_probe else build / "silenwm-screencopy-test"
+                if not client.is_file():
+                    if args.capture_probe:
+                        raise RuntimeError(f"Missing capture probe {client}")
+                    return
+                snapshot = state()
+                assert snapshot["screencopy"] and snapshot["image_copy_capture"]
+                frames = subprocess.check_output([client], text=True, timeout=8,
+                    env=dict(env, WAYLAND_DISPLAY=snapshot["wayland_socket"])).splitlines()
+                expected = [f'{o["pixel_width"]}x{o["pixel_height"]}' for o in snapshot["outputs"]]
+                assert sorted(frames) == sorted(expected * 3), (frames, expected)
 
             try:
                 socket_path = wait_for(ready_socket, "IPC socket", compositor)
@@ -168,6 +196,7 @@ def smoke(args):
                 assert not bad["ok"] and state()["settings"]["layout"]["inner_gap"] == 6
                 good = send_request(socket_path, {"command": "set_settings", "changes": {"layout": {"inner_gap": 7}}})
                 assert good["ok"] and state()["settings"]["layout"]["inner_gap"] == 7
+                assert state()["config_valid"]
                 config.write_text(pristine)
                 wait_for(lambda: state()["settings"]["layout"]["inner_gap"] == 6, "externally edited configuration", compositor)
                 if args.shell:
@@ -183,7 +212,7 @@ def smoke(args):
                         snapshot = state()
                         layers = {item["namespace"]: item for item in snapshot["layer_surfaces"]}
                         panel_layer = layers.get("silen-panel")
-                        if not panel_layer or "silen-dock" not in layers:
+                        if not panel_layer:
                             return None
                         assert panel_layer["exclusive_zone"] == 28
                         assert panel_layer["x"] == before["x"] and panel_layer["width"] == before["width"]
@@ -191,7 +220,7 @@ def smoke(args):
                         output = snapshot["outputs"][0]
                         assert output["height"] == before["height"] - 28
                         assert output["y"] == before["y"] + 28
-                        assert layers["silen-dock"]["exclusive_zone"] == 0
+                        assert "silen-dock" not in layers
                         assert output["width"] == before["width"]
                         assert output["x"] == before["x"]
                         return output
@@ -214,9 +243,18 @@ def smoke(args):
                     wait_for(desktop_changed, "live wallpaper and panel updates", compositor)
                     assert str(image) in config.read_text()
                     assert send_request(socket_path, {"command": "set_settings", "changes": {
+                        "appearance": {"panel_background": "#131517", "font_size": 13}}})["ok"]
+                    assert state()["settings"]["appearance"]["panel_background"] == "#131517"
+                    assert send_request(socket_path, {"command": "identify_outputs"})["ok"]
+                    wait_for(lambda: any(item["namespace"] == "silen-identify" for item in state()["layer_surfaces"]),
+                             "display identification badge", compositor)
+                    wait_for(lambda: not any(item["namespace"] == "silen-identify"
+                                             for item in state()["layer_surfaces"]),
+                             "display identification badge expiry", compositor)
+                    assert send_request(socket_path, {"command": "set_settings", "changes": {
                         "panel": {"height": 28}}})["ok"]
                     wait_for(panel_reserved_space, "restored panel height", compositor)
-                    assert send_request(socket_path, {"command": "open_launcher"})["ok"]
+                    assert send_request(socket_path, {"command": "open_switcher"})["ok"]
                     def launcher_placement():
                         for layer in state()["layer_surfaces"]:
                             if layer["namespace"] != "silen-launcher":
@@ -231,7 +269,7 @@ def smoke(args):
                     wait_for(launcher_placement, "the launcher overlay", compositor)
                     assert state()["outputs"][0] == with_panel
                     assert not state()["windows"]
-                    assert send_request(socket_path, {"command": "open_launcher"})["ok"]
+                    assert send_request(socket_path, {"command": "open_switcher"})["ok"]
                     wait_for(lambda: not any(item["namespace"] == "silen-launcher"
                                              for item in state()["layer_surfaces"]), "the launcher to close", compositor)
                     ctl("launch", "exec silen-settings")
@@ -266,6 +304,23 @@ def smoke(args):
                         return snapshot["windows"]
 
                     windows = wait_for(two_windows, "two XDG windows", compositor)
+                    if args.shell and has_nocturne:
+                        previous = next(window["id"] for window in windows if window["focused"])
+                        client_sizes = {item["id"]: (item["width"], item["height"]) for item in windows}
+                        ctl("open-launcher")
+                        launcher = wait_for(lambda: next((window for window in state()["windows"]
+                            if window["app_id"] in {"io.instantos.nocturne.launcher", "nocturne-launcher"} and window["focused"]), None),
+                            "the Nocturne XDG window", compositor)
+                        assert launcher["floating"] and not launcher["manageable"]
+                        assert launcher["scene_layer"] == "overlay"
+                        assert {item["id"]: (item["width"], item["height"]) for item in state()["windows"]
+                                if item["manageable"]} == client_sizes
+                        ctl("open-launcher")
+                        wait_for(lambda: not any(item["id"] == launcher["id"] for item in state()["windows"]),
+                                 "repeated launcher shortcut to close Nocturne", compositor)
+                        assert any(item["id"] == previous and item["focused"] for item in state()["windows"])
+                        print("Verified GTK3 launcher classification with " + (
+                            "the upstream-identity test fixture" if nocturne_fixture else "installed Nocturne"))
                     first, second = sorted(windows, key=lambda window: window["x"])
                     assert second["x"] - (first["x"] + first["width"]) == 6 + 2 * 2
                     assert first["y"] == second["y"]
@@ -286,12 +341,16 @@ def smoke(args):
                         return next(item for item in state()["windows"] if item["id"] == first["id"])
 
                     ctl("toggle-floating", window_id)
-                    assert window()["floating"]
+                    assert window()["floating"] and window()["scene_layer"] == "floating"
+                    ctl("focus-window", str(second["id"]))
+                    assert window()["scene_layer"] == "floating"
                     ctl("toggle-fullscreen", window_id)
-                    assert window()["fullscreen"]
+                    assert window()["fullscreen"] and window()["scene_layer"] == "fullscreen"
                     ctl("toggle-fullscreen", window_id)
                     assert window()["floating"] and not window()["fullscreen"]
+                    assert window()["scene_layer"] == "floating"
                     ctl("toggle-floating", window_id)
+                    assert window()["scene_layer"] == "tiled"
                     ctl("move-window-to-workspace", window_id, "1")
                     assert window()["workspace"] == 1
                     ctl("focus-window", window_id)
@@ -311,18 +370,53 @@ def smoke(args):
 
                         def empty_dock():
                             snapshot = state()
-                            if snapshot["windows"] or not any(layer["namespace"] == "silen-dock" and
-                                layer["exclusive_zone"] == 0 for layer in snapshot["layer_surfaces"]):
+                            if snapshot["windows"] or any(layer["namespace"] == "silen-dock"
+                                for layer in snapshot["layer_surfaces"]):
                                 return False
                             return snapshot["outputs"][0] == with_panel
 
-                        wait_for(empty_dock, "dock to return to its launcher-only state", compositor)
+                        wait_for(empty_dock, "empty dock to disappear", compositor)
 
+                def take_clipboard_capture(mode, name, live_process=compositor):
+                    ctl("screenshot", mode)
+                    if not shutil.which("wl-paste"):
+                        return None
+                    paste = runtime / name
+                    ctl("launch", "exec wl-paste --no-newline --type image/png > " + shlex.quote(str(paste)))
+                    def complete_png():
+                        if not paste.exists():
+                            return None
+                        data = paste.read_bytes()
+                        return data if data.endswith(b"IEND\xaeB`\x82") else None
+                    return wait_for(complete_png, "PNG clipboard data", live_process)
+
+                ctl("screenshot", "region")
+                assert state()["screenshot_selecting"]
+                ctl("screenshot", "cancel")
+                assert not state()["screenshot_selecting"]
+                png = take_clipboard_capture("monitor", "clipboard.png")
+                if png:
+                    assert png.startswith(b"\x89PNG\r\n\x1a\n")
+                    assert struct.unpack_from(">II", png, 16) == (
+                        state()["outputs"][0]["pixel_width"], state()["outputs"][0]["pixel_height"])
+                    assert not (runtime / "home/Pictures/Screenshots").exists()
+                    if args.shell:
+                        width, height = struct.unpack_from(">II", png, 16)
+                        assert png[37:41] == b"IDAT"
+                        length = struct.unpack_from(">I", png, 33)[0]
+                        pixels = zlib.decompress(png[41:41 + length])
+                        center = (height // 2) * (width * 3 + 1) + 1 + width // 2 * 3
+                        assert pixels[center:center + 3] == b"\x10\x40\x70", pixels[center:center + 3]
                 trial = {"command": "try_display", "output": state()["outputs"][0]["name"],
                          "scale": 1.25, "x": 20, "y": 30, "transform": 0}
                 result = send_request(socket_path, trial)
                 assert result["ok"], result
                 assert state()["outputs"][0]["position_x"] == 20
+                verify_capture()
+                fractional = take_clipboard_capture("monitor", "fractional.png")
+                if fractional:
+                    output = state()["outputs"][0]
+                    assert struct.unpack_from(">II", fractional, 16) == (output["pixel_width"], output["pixel_height"])
                 assert send_request(socket_path, {"command": "revert_display"})["ok"]
                 assert state()["outputs"][0]["position_x"] == 0
                 assert send_request(socket_path, trial)["ok"]
@@ -352,6 +446,12 @@ def smoke(args):
                                 return snapshot if len(set(layers)) == 2 else None
                             snapshot = wait_for(restored_wallpaper, "persistent wallpaper on two outputs", restarted)
                             assert len(snapshot["outputs"]) == 2
+                            verify_capture()
+                            all_outputs = take_clipboard_capture("all", "both-outputs.png", restarted)
+                            if all_outputs:
+                                combined_width = max(o["position_x"] + o["logical_width"] for o in snapshot["outputs"]) - min(
+                                    o["position_x"] for o in snapshot["outputs"])
+                                assert struct.unpack_from(">I", all_outputs, 16)[0] == combined_width
                             output = snapshot["outputs"][1]["name"]
                             assert send_request(socket_path, {"command": "set_settings", "changes": {
                                 "appearance": {"output_wallpapers": {output: str(image)}}}})["ok"]
@@ -392,6 +492,7 @@ if __name__ == "__main__":
     parser.add_argument("--backend", choices=("headless", "wayland"), default="headless")
     parser.add_argument("--idle", action="store_true", help="Sample idle CPU and resident memory for five seconds")
     parser.add_argument("--shell", action="store_true", help="Check panel reservation and launcher overlay")
+    parser.add_argument("--capture-probe", help="Path to the built Wayland screencopy test client")
     parser.add_argument("--client", action="append",
                         help="One XDG application command, repeatable for two different apps")
     args = parser.parse_args()

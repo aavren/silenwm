@@ -13,8 +13,6 @@
 #include <QHash>
 #include <QLockFile>
 #include <QPainter>
-#include <QProcess>
-#include <QSettings>
 #include <QTextBoundaryFinder>
 #include <QTextStream>
 
@@ -35,20 +33,12 @@ struct Result {
     QString icon;
     QString kind;
     qint64 window = 0;
-    const ApplicationEntry* app = nullptr;
 };
-
-QString usagePath() {
-    const auto state = qEnvironmentVariable("XDG_STATE_HOME");
-    const auto base = QDir::isAbsolutePath(state) ? state : QDir::homePath() + QStringLiteral("/.local/state");
-    return base + QStringLiteral("/silenwm/launcher-usage.ini");
-}
 
 class Launcher {
 public:
     explicit Launcher(const Config& config)
         : theme_(config.appearance, config.animations.shell),
-          history_(usagePath(), QSettings::IniFormat),
           window_({LayerWindow::Role::Launcher, Qt::TopEdge, 0, {}, Metrics::contentSize(0), 0, 0, 0,
                    false, theme_.animate},
                   {[this](QPainter& p, QSize size) { paint(p, size); },
@@ -62,31 +52,7 @@ public:
               if (reply.value(QStringLiteral("ok")).toBool()) close();
               else showError(reply.value(QStringLiteral("error")).toString());
           }),
-          hover_(theme_.animate, [this] { window_.redraw(); }) {
-        for (const auto& id : history_.childKeys()) usage_.insert(id, history_.value(id).toInt());
-        QObject::connect(&process_, &QProcess::errorOccurred, &process_, [this](QProcess::ProcessError error) {
-            if (error == QProcess::FailedToStart) {
-                pendingApp_.clear();
-                showError(process_.errorString());
-            }
-        });
-        QObject::connect(&process_, &QProcess::finished, &process_,
-                         [this](int code, QProcess::ExitStatus status) {
-            if (code == 0 && status == QProcess::NormalExit) {
-                if (!pendingApp_.isEmpty()) {
-                    auto& count = usage_[pendingApp_];
-                    count = std::clamp(count, 0, 19) + 1;
-                    history_.setValue(pendingApp_, count);
-                    history_.sync();
-                }
-                close();
-                return;
-            }
-            pendingApp_.clear();
-            const auto error = QString::fromUtf8(process_.readAllStandardError()).simplified();
-            showError(error.isEmpty() ? QStringLiteral("Could not open the application") : error);
-        });
-    }
+          hover_(theme_.animate, [this] { window_.redraw(); }) {}
 
     bool start() {
         if (!window_.start()) return false;
@@ -123,7 +89,7 @@ private:
             painter.fillRect(textArea.adjusted(-offset, 5, 0, -5), theme_.selected);
         painter.setPen(query_.isEmpty() ? theme_.muted : theme_.text);
         painter.drawText(textArea.translated(-offset, 0), Qt::AlignVCenter,
-                         query_.isEmpty() ? QStringLiteral("Search apps and windows") : query_);
+                         query_.isEmpty() ? QStringLiteral("Search running windows") : query_);
         if (!selectAll_ && !query_.isEmpty()) {
             const int x = textArea.left() + typedWidth - offset;
             painter.drawLine(x, search.top() + 13, x, search.bottom() - 12);
@@ -296,31 +262,15 @@ private:
                 .arg(window.workspace + 1);
             matches_.append({window.title, detail, app ? app->icon : window.appId, QStringLiteral("Window"), window.id});
         }
-        if (!words.isEmpty() || matches_.size() < Metrics::maxRows) {
-            for (const int index : apps_.search(query_, usage_)) {
-                const auto& entry = apps_.entries().at(index);
-                matches_.append({entry.name, entry.description, entry.icon, entry.kind, 0, &entry});
-                if (words.isEmpty() && matches_.size() >= Metrics::maxRows) break;
-            }
-        }
         selected_ = std::clamp(selected_, 0, std::max(0, static_cast<int>(matches_.size()) - 1));
         window_.resize(Metrics::contentSize(static_cast<int>(matches_.size()), !error_.isEmpty()), 0);
         window_.redraw();
     }
 
     void launch() {
-        if (matches_.isEmpty() || focusing_ || process_.state() != QProcess::NotRunning) return;
-        const auto& result = matches_.at(selected_);
-        if (result.window > 0) {
-            focusing_ = ipc_.send(windowCommand(QStringLiteral("focus_window"), result.window));
-            if (!focusing_) showError(QStringLiteral("Compositor connection unavailable"));
-        } else if (result.app) {
-            pendingApp_ = result.app->id;
-            if (!Applications::launch(process_, *result.app)) {
-                pendingApp_.clear();
-                showError(QStringLiteral("The gio desktop application launcher is unavailable"));
-            }
-        }
+        if (matches_.isEmpty() || focusing_) return;
+        focusing_ = ipc_.send(windowCommand(QStringLiteral("focus_window"), matches_.at(selected_).window));
+        if (!focusing_) showError(QStringLiteral("Compositor connection unavailable"));
     }
 
     void keyPress(uint32_t key, const QString& text, bool ctrl) {
@@ -399,15 +349,11 @@ private:
 
     ShellTheme theme_;
     Applications apps_;
-    QSettings history_;
-    QHash<QString, int> usage_;
-    QString pendingApp_;
     QVector<ShellWindow> windows_;
     QVector<Result> matches_;
     LayerWindow window_;
     IpcClient ipc_;
     HoverFeedback hover_;
-    QProcess process_;
     QString query_;
     QString error_;
     qsizetype cursor_ = 0;
@@ -431,7 +377,7 @@ int main(int argc, char** argv) {
     silenwm::init_logging(silenwm::LogLevel::Info);
 
     QCommandLineParser parser;
-    parser.setApplicationDescription(QStringLiteral("SilenWM application launcher"));
+    parser.setApplicationDescription(QStringLiteral("SilenWM window switcher"));
     parser.addHelpOption();
     const QCommandLineOption list(QStringLiteral("list-apps"),
                                   QStringLiteral("List discovered desktop entries and exit"));
