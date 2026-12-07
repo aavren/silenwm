@@ -6,6 +6,7 @@
 #include <string>
 
 struct wl_display;
+namespace Json { class Value; }
 
 namespace silenwm {
 
@@ -29,6 +30,10 @@ public:
     ConfigManager& config_manager();
 
     bool reload_config();
+    bool set_settings(const Json::Value& changes, std::string& error);
+    bool record_shortcut(bool active);
+    bool try_display(const Json::Value& request, std::string& error);
+    bool finish_display(bool keep, std::string& error);
     std::string state_json() const;
 
     bool focus_view(int id);
@@ -37,6 +42,7 @@ public:
     bool toggle_fullscreen(int id);
     bool focus_workspace(int index, const std::string& output_name);
     bool move_view_to_workspace(int id, int index);
+    bool open_launcher();
     bool launch(const std::string& command);
     void quit();
 

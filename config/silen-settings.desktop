@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Silen Settings
+Comment=Configure the SilenWM desktop
+Exec=silen-settings
+TryExec=silen-settings
+Icon=silen-settings
+Categories=Settings;DesktopSettings;
+Terminal=false

@@ -1,4 +1,10 @@
 #include "silenwm/common/config.hpp"
+
+#include <cerrno>
+#include <cstring>
+#include <sstream>
+#include <sys/stat.h>
+#include <unistd.h>
 #include "silenwm/common/logging.hpp"
 #include <toml++/toml.hpp>
 #include <algorithm>
@@ -103,9 +109,22 @@ std::vector<std::filesystem::path> ConfigManager::default_config_paths() {
 
 bool ConfigManager::load() {
     for (const auto& path : default_config_paths()) {
-        if (std::filesystem::exists(path)) {
-            return load_from(path);
+        if (!std::filesystem::exists(path)) continue;
+        if (!load_from(path)) return false;
+        const auto user = user_config_path();
+        if (path == "/etc/silenwm/config.toml" && path != user) {
+            try {
+                auto candidate = config_;
+                candidate.config_path = user;
+                const auto table = toml::parse_file(path.string());
+                std::string error;
+                if (!commit(table, std::move(candidate), error))
+                    LOG_WARN("Could not initialize user configuration, using system defaults: {}", error);
+            } catch (const std::exception& e) {
+                LOG_WARN("Could not copy system configuration: {}", e.what());
+            }
         }
+        return true;
     }
     LOG_INFO("No configuration file found, using defaults");
     apply_defaults(config_);
@@ -173,177 +192,244 @@ bool ConfigManager::load_from(const std::filesystem::path& path) {
     }
 }
 
-bool ConfigManager::save(const std::filesystem::path& path) {
-    std::filesystem::path target = path.empty() ? config_.config_path : path;
-    if (target.empty()) {
-        target = user_config_path();
+toml::table ConfigManager::serialize(const Config& cfg) {
+    toml::table tbl;
+    tbl.insert("general", toml::table{{"name", cfg.general.name}});
+
+    toml::table layout_tbl;
+    layout_tbl.insert("mode", cfg.layout.mode);
+    layout_tbl.insert("master_ratio", cfg.layout.master_ratio);
+    layout_tbl.insert("outer_gap", cfg.layout.outer_gap);
+    layout_tbl.insert("inner_gap", cfg.layout.inner_gap);
+    tbl.insert("layout", std::move(layout_tbl));
+
+    toml::table app_tbl;
+    app_tbl.insert("border_width", cfg.appearance.border_width);
+    app_tbl.insert("focused_border", cfg.appearance.focused_border.to_hex());
+    app_tbl.insert("unfocused_border", cfg.appearance.unfocused_border.to_hex());
+    app_tbl.insert("background", cfg.appearance.background.to_hex());
+    app_tbl.insert("surface", cfg.appearance.surface.to_hex());
+    app_tbl.insert("accent", cfg.appearance.accent.to_hex());
+    app_tbl.insert("primary_text", cfg.appearance.primary_text.to_hex());
+    app_tbl.insert("secondary_text", cfg.appearance.secondary_text.to_hex());
+    app_tbl.insert("font_family", cfg.appearance.font_family);
+    app_tbl.insert("font_size", cfg.appearance.font_size);
+    toml::table output_wallpapers;
+    for (const auto& [name, path] : cfg.appearance.output_wallpapers) output_wallpapers.insert(name, path);
+    app_tbl.insert("output_wallpapers", std::move(output_wallpapers));
+    app_tbl.insert("wallpaper", cfg.appearance.wallpaper);
+    app_tbl.insert("wallpaper_mode", cfg.appearance.wallpaper_mode);
+    tbl.insert("appearance", std::move(app_tbl));
+
+    toml::table kb_tbl;
+    const auto& kb = cfg.keybindings;
+    kb_tbl.insert("terminal", kb.terminal);
+    kb_tbl.insert("launcher", kb.launcher);
+    kb_tbl.insert("close_window", kb.close_window);
+    kb_tbl.insert("toggle_floating", kb.toggle_floating);
+    kb_tbl.insert("toggle_fullscreen", kb.toggle_fullscreen);
+    kb_tbl.insert("focus_left", kb.focus_left);
+    kb_tbl.insert("focus_down", kb.focus_down);
+    kb_tbl.insert("focus_up", kb.focus_up);
+    kb_tbl.insert("focus_right", kb.focus_right);
+    kb_tbl.insert("move_left", kb.move_left);
+    kb_tbl.insert("move_down", kb.move_down);
+    kb_tbl.insert("move_up", kb.move_up);
+    kb_tbl.insert("move_right", kb.move_right);
+    kb_tbl.insert("resize_left", kb.resize_left);
+    kb_tbl.insert("resize_down", kb.resize_down);
+    kb_tbl.insert("resize_up", kb.resize_up);
+    kb_tbl.insert("resize_right", kb.resize_right);
+    for (int i = 1; i <= 9; ++i) {
+        const std::string key = "workspace_" + std::to_string(i);
+        const std::string move_key = "move_to_workspace_" + std::to_string(i);
+        const std::string* value = nullptr;
+        const std::string* move_value = nullptr;
+        switch (i) {
+            case 1: value = &kb.workspace_1; move_value = &kb.move_to_workspace_1; break;
+            case 2: value = &kb.workspace_2; move_value = &kb.move_to_workspace_2; break;
+            case 3: value = &kb.workspace_3; move_value = &kb.move_to_workspace_3; break;
+            case 4: value = &kb.workspace_4; move_value = &kb.move_to_workspace_4; break;
+            case 5: value = &kb.workspace_5; move_value = &kb.move_to_workspace_5; break;
+            case 6: value = &kb.workspace_6; move_value = &kb.move_to_workspace_6; break;
+            case 7: value = &kb.workspace_7; move_value = &kb.move_to_workspace_7; break;
+            case 8: value = &kb.workspace_8; move_value = &kb.move_to_workspace_8; break;
+            case 9: value = &kb.workspace_9; move_value = &kb.move_to_workspace_9; break;
+            default: break;
+        }
+        if (value) {
+            kb_tbl.insert(key, *value);
+            kb_tbl.insert(move_key, *move_value);
+        }
     }
+    kb_tbl.insert("open_settings", kb.open_settings);
+    kb_tbl.insert("reload_config", kb.reload_config);
+    kb_tbl.insert("terminal_command", kb.terminal_command);
+    kb_tbl.insert("launcher_command", kb.launcher_command);
+    kb_tbl.insert("settings_command", kb.settings_command);
+    kb_tbl.insert("lock_command", kb.lock_command);
+    kb_tbl.insert("lock_screen", kb.lock_screen);
+    toml::table custom;
+    for (const auto& [shortcut, command] : kb.custom) custom.insert(shortcut, command);
+    kb_tbl.insert("custom", std::move(custom));
+    kb_tbl.insert("quit", kb.quit);
+    tbl.insert("keybindings", std::move(kb_tbl));
+
+    toml::table input_tbl;
+    toml::table kb_cfg;
+    kb_cfg.insert("layout", cfg.input.keyboard.layout);
+    kb_cfg.insert("variant", cfg.input.keyboard.variant);
+    kb_cfg.insert("options", cfg.input.keyboard.options);
+    kb_cfg.insert("repeat_rate", cfg.input.keyboard.repeat_rate);
+    kb_cfg.insert("repeat_delay", cfg.input.keyboard.repeat_delay);
+    input_tbl.insert("keyboard", std::move(kb_cfg));
+    toml::table mouse_cfg;
+    mouse_cfg.insert("sensitivity", cfg.input.mouse.sensitivity);
+    mouse_cfg.insert("acceleration", cfg.input.mouse.acceleration);
+    mouse_cfg.insert("natural_scrolling", cfg.input.mouse.natural_scrolling);
+    mouse_cfg.insert("tap_to_click", cfg.input.mouse.tap_to_click);
+    mouse_cfg.insert("left_handed", cfg.input.mouse.left_handed);
+    mouse_cfg.insert("touchpad_enabled", cfg.input.mouse.touchpad_enabled);
+    mouse_cfg.insert("acceleration_profile", cfg.input.mouse.acceleration_profile);
+    input_tbl.insert("mouse", std::move(mouse_cfg));
+    tbl.insert("input", std::move(input_tbl));
+
+    toml::table monitors_tbl;
+    toml::array rules_arr;
+    for (const auto& rule : cfg.monitors.rules) {
+        toml::table r;
+        r.insert("name", rule.name);
+        r.insert("x", rule.x);
+        r.insert("y", rule.y);
+        r.insert("width", rule.width);
+        r.insert("height", rule.height);
+        r.insert("refresh_mhz", rule.refresh_rate);
+        r.insert("scale", rule.scale);
+        r.insert("transform", rule.transform);
+        r.insert("enabled", rule.enabled);
+        r.insert("primary", rule.primary);
+        rules_arr.push_back(std::move(r));
+    }
+    monitors_tbl.insert("rules", std::move(rules_arr));
+    tbl.insert("monitors", std::move(monitors_tbl));
+
+    toml::table ws_tbl;
+    ws_tbl.insert("count", cfg.workspaces.count);
+    ws_tbl.insert("default_workspace", cfg.workspaces.default_workspace);
+    toml::array names;
+    for (const auto& name : cfg.workspaces.names) names.push_back(name);
+    ws_tbl.insert("names", std::move(names));
+    ws_tbl.insert("per_monitor", cfg.workspaces.per_monitor);
+    ws_tbl.insert("persistent", cfg.workspaces.persistent);
+    tbl.insert("workspaces", std::move(ws_tbl));
+
+    toml::table wm_tbl;
+    wm_tbl.insert("focus_follows_mouse", cfg.window_management.focus_follows_mouse);
+    wm_tbl.insert("click_to_focus", cfg.window_management.click_to_focus);
+    wm_tbl.insert("center_floating", cfg.window_management.center_floating);
+    wm_tbl.insert("border_width", cfg.window_management.border_width);
+    wm_tbl.insert("animate", cfg.window_management.animate);
+    wm_tbl.insert("animation_duration", cfg.window_management.animation_duration);
+    tbl.insert("window_management", std::move(wm_tbl));
+
+    toml::table panel_tbl;
+    panel_tbl.insert("position", cfg.panel.position == PanelConfig::Position::Top ? "top" :
+                     cfg.panel.position == PanelConfig::Position::Bottom ? "bottom" :
+                     cfg.panel.position == PanelConfig::Position::Left ? "left" : "right");
+    panel_tbl.insert("height", cfg.panel.height);
+    panel_tbl.insert("width", cfg.panel.width);
+    panel_tbl.insert("visible", cfg.panel.visible);
+    panel_tbl.insert("auto_hide", cfg.panel.auto_hide);
+    panel_tbl.insert("show_empty_workspaces", cfg.panel.show_empty_workspaces);
+    panel_tbl.insert("show_date", cfg.panel.show_date);
+    panel_tbl.insert("clock_format", cfg.panel.clock_format);
+    panel_tbl.insert("workspace_style", cfg.panel.workspace_style);
+    panel_tbl.insert("show_window_title", cfg.panel.show_window_title);
+    toml::array modules;
+    for (const auto& mod : cfg.panel.modules) {
+        modules.push_back(mod);
+    }
+    panel_tbl.insert("modules", std::move(modules));
+    tbl.insert("panel", std::move(panel_tbl));
+
+    toml::array pins;
+    for (const auto& app : cfg.dock.pinned_apps) pins.push_back(app);
+    tbl.insert("dock", toml::table{{"visible", cfg.dock.visible}, {"auto_hide", cfg.dock.auto_hide},
+                                   {"position", cfg.dock.position}, {"icon_size", cfg.dock.icon_size},
+                                   {"pinned_apps", std::move(pins)}});
+
+    toml::table startup_tbl;
+    toml::array apps;
+    for (const auto& app : cfg.startup.applications) {
+        apps.push_back(app);
+    }
+    startup_tbl.insert("applications", std::move(apps));
+    toml::array disabled;
+    for (const auto& app : cfg.startup.disabled) disabled.push_back(app);
+    startup_tbl.insert("disabled", std::move(disabled));
+    tbl.insert("startup", std::move(startup_tbl));
+
+    toml::table anim_tbl;
+    anim_tbl.insert("enabled", cfg.animations.enabled);
+    anim_tbl.insert("shell", cfg.animations.shell);
+    anim_tbl.insert("duration", cfg.animations.duration);
+    anim_tbl.insert("easing", cfg.animations.easing);
+    tbl.insert("animations", std::move(anim_tbl));
+
+    return tbl;
+}
+
+bool ConfigManager::parse(const toml::table& table, Config& candidate) {
+    candidate = Config{};
+    apply_defaults(candidate);
+    if (!parse_toml(table, candidate)) return false;
+    validate(candidate);
+    return candidate.errors.empty();
+}
+
+bool ConfigManager::commit(const toml::table& table, Config candidate, std::string& error) {
     try {
-        if (auto parent = target.parent_path(); !parent.empty()) {
-            std::filesystem::create_directories(parent);
+        auto target = candidate.config_path;
+        if (target.empty()) throw std::runtime_error("No writable configuration path");
+        if (std::filesystem::is_symlink(target)) target = std::filesystem::canonical(target);
+        if (!target.parent_path().empty()) std::filesystem::create_directories(target.parent_path());
+        std::ostringstream encoded;
+        encoded << table << '\n';
+        const auto contents = encoded.str();
+        auto temporary = target.string() + ".XXXXXX";
+        const int fd = mkstemp(temporary.data());
+        if (fd < 0) throw std::runtime_error(std::strerror(errno));
+        std::size_t written = 0;
+        while (written < contents.size()) {
+            const auto count = write(fd, contents.data() + written, contents.size() - written);
+            if (count < 0 && errno == EINTR) continue;
+            if (count <= 0) break;
+            written += static_cast<std::size_t>(count);
         }
-
-        toml::table tbl;
-        tbl.insert("general", toml::table{{"name", config_.general.name}});
-
-        toml::table layout_tbl;
-        layout_tbl.insert("mode", config_.layout.mode);
-        layout_tbl.insert("master_ratio", config_.layout.master_ratio);
-        layout_tbl.insert("outer_gap", config_.layout.outer_gap);
-        layout_tbl.insert("inner_gap", config_.layout.inner_gap);
-        tbl.insert("layout", std::move(layout_tbl));
-
-        toml::table app_tbl;
-        app_tbl.insert("border_width", config_.appearance.border_width);
-        app_tbl.insert("focused_border", config_.appearance.focused_border.to_hex());
-        app_tbl.insert("unfocused_border", config_.appearance.unfocused_border.to_hex());
-        app_tbl.insert("background", config_.appearance.background.to_hex());
-        app_tbl.insert("surface", config_.appearance.surface.to_hex());
-        app_tbl.insert("accent", config_.appearance.accent.to_hex());
-        app_tbl.insert("primary_text", config_.appearance.primary_text.to_hex());
-        app_tbl.insert("secondary_text", config_.appearance.secondary_text.to_hex());
-        app_tbl.insert("wallpaper", config_.appearance.wallpaper);
-        app_tbl.insert("wallpaper_mode", config_.appearance.wallpaper_mode);
-        tbl.insert("appearance", std::move(app_tbl));
-
-        toml::table kb_tbl;
-        const auto& kb = config_.keybindings;
-        kb_tbl.insert("terminal", kb.terminal);
-        kb_tbl.insert("launcher", kb.launcher);
-        kb_tbl.insert("close_window", kb.close_window);
-        kb_tbl.insert("toggle_floating", kb.toggle_floating);
-        kb_tbl.insert("toggle_fullscreen", kb.toggle_fullscreen);
-        kb_tbl.insert("focus_left", kb.focus_left);
-        kb_tbl.insert("focus_down", kb.focus_down);
-        kb_tbl.insert("focus_up", kb.focus_up);
-        kb_tbl.insert("focus_right", kb.focus_right);
-        kb_tbl.insert("move_left", kb.move_left);
-        kb_tbl.insert("move_down", kb.move_down);
-        kb_tbl.insert("move_up", kb.move_up);
-        kb_tbl.insert("move_right", kb.move_right);
-        for (int i = 1; i <= 9; ++i) {
-            const std::string key = "workspace_" + std::to_string(i);
-            const std::string move_key = "move_to_workspace_" + std::to_string(i);
-            const std::string* value = nullptr;
-            const std::string* move_value = nullptr;
-            switch (i) {
-                case 1: value = &kb.workspace_1; move_value = &kb.move_to_workspace_1; break;
-                case 2: value = &kb.workspace_2; move_value = &kb.move_to_workspace_2; break;
-                case 3: value = &kb.workspace_3; move_value = &kb.move_to_workspace_3; break;
-                case 4: value = &kb.workspace_4; move_value = &kb.move_to_workspace_4; break;
-                case 5: value = &kb.workspace_5; move_value = &kb.move_to_workspace_5; break;
-                case 6: value = &kb.workspace_6; move_value = &kb.move_to_workspace_6; break;
-                case 7: value = &kb.workspace_7; move_value = &kb.move_to_workspace_7; break;
-                case 8: value = &kb.workspace_8; move_value = &kb.move_to_workspace_8; break;
-                case 9: value = &kb.workspace_9; move_value = &kb.move_to_workspace_9; break;
-                default: break;
-            }
-            if (value) {
-                kb_tbl.insert(key, *value);
-                kb_tbl.insert(move_key, *move_value);
-            }
+        const bool synced = written == contents.size() && fsync(fd) == 0;
+        const bool closed = close(fd) == 0;
+        if (!synced || !closed || rename(temporary.c_str(), target.c_str()) != 0) {
+            unlink(temporary.c_str());
+            throw std::runtime_error("Could not atomically write " + target.string());
         }
-        kb_tbl.insert("open_settings", kb.open_settings);
-        kb_tbl.insert("reload_config", kb.reload_config);
-        kb_tbl.insert("terminal_command", kb.terminal_command);
-        kb_tbl.insert("launcher_command", kb.launcher_command);
-        kb_tbl.insert("settings_command", kb.settings_command);
-        kb_tbl.insert("lock_command", kb.lock_command);
-        kb_tbl.insert("quit", kb.quit);
-        tbl.insert("keybindings", std::move(kb_tbl));
-
-        toml::table input_tbl;
-        toml::table kb_cfg;
-        kb_cfg.insert("layout", config_.input.keyboard.layout);
-        kb_cfg.insert("variant", config_.input.keyboard.variant);
-        kb_cfg.insert("options", config_.input.keyboard.options);
-        kb_cfg.insert("repeat_rate", config_.input.keyboard.repeat_rate);
-        kb_cfg.insert("repeat_delay", config_.input.keyboard.repeat_delay);
-        input_tbl.insert("keyboard", std::move(kb_cfg));
-        toml::table mouse_cfg;
-        mouse_cfg.insert("sensitivity", config_.input.mouse.sensitivity);
-        mouse_cfg.insert("acceleration", config_.input.mouse.acceleration);
-        mouse_cfg.insert("natural_scrolling", config_.input.mouse.natural_scrolling);
-        mouse_cfg.insert("tap_to_click", config_.input.mouse.tap_to_click);
-        input_tbl.insert("mouse", std::move(mouse_cfg));
-        tbl.insert("input", std::move(input_tbl));
-
-        toml::table monitors_tbl;
-        toml::array rules_arr;
-        for (const auto& rule : config_.monitors.rules) {
-            toml::table r;
-            r.insert("name", rule.name);
-            r.insert("x", rule.x);
-            r.insert("y", rule.y);
-            r.insert("width", rule.width);
-            r.insert("height", rule.height);
-            r.insert("refresh_rate", rule.refresh_rate);
-            r.insert("scale", rule.scale);
-            r.insert("transform", rule.transform);
-            r.insert("enabled", rule.enabled);
-            r.insert("primary", rule.primary);
-            rules_arr.push_back(std::move(r));
-        }
-        monitors_tbl.insert("rules", std::move(rules_arr));
-        tbl.insert("monitors", std::move(monitors_tbl));
-
-        toml::table ws_tbl;
-        ws_tbl.insert("count", config_.workspaces.count);
-        ws_tbl.insert("per_monitor", config_.workspaces.per_monitor);
-        ws_tbl.insert("persistent", config_.workspaces.persistent);
-        tbl.insert("workspaces", std::move(ws_tbl));
-
-        toml::table wm_tbl;
-        wm_tbl.insert("focus_follows_mouse", config_.window_management.focus_follows_mouse);
-        wm_tbl.insert("click_to_focus", config_.window_management.click_to_focus);
-        wm_tbl.insert("center_floating", config_.window_management.center_floating);
-        wm_tbl.insert("border_width", config_.window_management.border_width);
-        wm_tbl.insert("animate", config_.window_management.animate);
-        wm_tbl.insert("animation_duration", config_.window_management.animation_duration);
-        tbl.insert("window_management", std::move(wm_tbl));
-
-        toml::table panel_tbl;
-        panel_tbl.insert("position", config_.panel.position == PanelConfig::Position::Top ? "top" :
-                         config_.panel.position == PanelConfig::Position::Bottom ? "bottom" :
-                         config_.panel.position == PanelConfig::Position::Left ? "left" : "right");
-        panel_tbl.insert("height", config_.panel.height);
-        panel_tbl.insert("width", config_.panel.width);
-        panel_tbl.insert("visible", config_.panel.visible);
-        panel_tbl.insert("auto_hide", config_.panel.auto_hide);
-        toml::array modules;
-        for (const auto& mod : config_.panel.modules) {
-            modules.push_back(mod);
-        }
-        panel_tbl.insert("modules", std::move(modules));
-        tbl.insert("panel", std::move(panel_tbl));
-
-        toml::table startup_tbl;
-        toml::array apps;
-        for (const auto& app : config_.startup.applications) {
-            apps.push_back(app);
-        }
-        startup_tbl.insert("applications", std::move(apps));
-        tbl.insert("startup", std::move(startup_tbl));
-
-        toml::table anim_tbl;
-        anim_tbl.insert("enabled", config_.animations.enabled);
-        anim_tbl.insert("duration", config_.animations.duration);
-        anim_tbl.insert("easing", config_.animations.easing);
-        tbl.insert("animations", std::move(anim_tbl));
-
-        std::ofstream out(target);
-        if (!out) {
-            LOG_ERROR("Failed to write config to {}", target.string());
-            return false;
-        }
-        out << tbl;
-        config_.config_path = target;
-        LOG_INFO("Configuration saved to {}", target.string());
+        last_loaded_path_ = candidate.config_path;
+        config_ = std::move(candidate);
+        for (const auto& cb : change_callbacks_) cb(config_);
         return true;
     } catch (const std::exception& e) {
-        LOG_ERROR("Failed to save config: {}", e.what());
+        error = e.what();
         return false;
     }
+}
+
+bool ConfigManager::save(const std::filesystem::path& path) {
+    auto candidate = config_;
+    if (!path.empty()) candidate.config_path = path;
+    if (candidate.config_path.empty()) candidate.config_path = user_config_path();
+    std::string error;
+    if (commit(serialize(candidate), candidate, error)) return true;
+    LOG_ERROR("Failed to save configuration: {}", error);
+    return false;
 }
 
 bool ConfigManager::reload() {
@@ -377,6 +463,7 @@ void ConfigManager::validate(Config& cfg) {
         cfg.warnings.push_back("workspace count outside 1..32, clamping");
         cfg.workspaces.count = std::clamp(cfg.workspaces.count, 1, 32);
     }
+    cfg.workspaces.default_workspace = std::clamp(cfg.workspaces.default_workspace, 1, cfg.workspaces.count);
     if (cfg.panel.height < 16 || cfg.panel.height > 200) {
         cfg.warnings.push_back("panel height outside 16..200, clamping");
         cfg.panel.height = std::clamp(cfg.panel.height, 16, 200);
@@ -394,7 +481,7 @@ bool ConfigManager::parse_toml(const toml::table& tbl, Config& cfg) {
             read_value<double>(tbl["layout"]["master_ratio"], 0.60);
         cfg.layout.master_ratio = static_cast<float>(cfg.layout.master_ratio);
         cfg.layout.outer_gap = static_cast<uint32_t>(std::clamp<int64_t>(
-            read_value<int64_t>(tbl["layout"]["outer_gap"], 8), 0, 256));
+            read_value<int64_t>(tbl["layout"]["outer_gap"], cfg.layout.outer_gap), 0, 256));
         cfg.layout.inner_gap = static_cast<uint32_t>(std::clamp<int64_t>(
             read_value<int64_t>(tbl["layout"]["inner_gap"], 6), 0, 256));
 
@@ -415,6 +502,13 @@ bool ConfigManager::parse_toml(const toml::table& tbl, Config& cfg) {
             appearance["primary_text"], AppearanceConfig().primary_text);
         cfg.appearance.secondary_text = read_color(
             appearance["secondary_text"], AppearanceConfig().secondary_text);
+        cfg.appearance.font_family = read_value<std::string>(appearance["font_family"], cfg.appearance.font_family);
+        cfg.appearance.font_size = std::clamp<int64_t>(read_value<int64_t>(appearance["font_size"], 12), 9, 20);
+        if (auto wallpapers = appearance["output_wallpapers"].as_table()) {
+            for (const auto& [output, value] : *wallpapers) {
+                if (auto path = value.value<std::string>()) cfg.appearance.output_wallpapers.emplace(output.str(), *path);
+            }
+        }
         cfg.appearance.wallpaper =
             read_value<std::string>(appearance["wallpaper"], "");
         cfg.appearance.wallpaper_mode =
@@ -436,6 +530,10 @@ bool ConfigManager::parse_toml(const toml::table& tbl, Config& cfg) {
         cfg.keybindings.move_down = read_value<std::string>(kb["move_down"], "Super+Shift+J");
         cfg.keybindings.move_up = read_value<std::string>(kb["move_up"], "Super+Shift+K");
         cfg.keybindings.move_right = read_value<std::string>(kb["move_right"], "Super+Shift+L");
+        cfg.keybindings.resize_left = read_value<std::string>(kb["resize_left"], cfg.keybindings.resize_left);
+        cfg.keybindings.resize_down = read_value<std::string>(kb["resize_down"], cfg.keybindings.resize_down);
+        cfg.keybindings.resize_up = read_value<std::string>(kb["resize_up"], cfg.keybindings.resize_up);
+        cfg.keybindings.resize_right = read_value<std::string>(kb["resize_right"], cfg.keybindings.resize_right);
         cfg.keybindings.workspace_1 = read_value<std::string>(kb["workspace_1"], "Super+1");
         cfg.keybindings.workspace_2 = read_value<std::string>(kb["workspace_2"], "Super+2");
         cfg.keybindings.workspace_3 = read_value<std::string>(kb["workspace_3"], "Super+3");
@@ -475,6 +573,11 @@ bool ConfigManager::parse_toml(const toml::table& tbl, Config& cfg) {
             read_value<std::string>(kb["settings_command"], "silen-settings");
         cfg.keybindings.lock_command =
             read_value<std::string>(kb["lock_command"], "silen-lock");
+        if (auto custom = kb["custom"].as_table()) {
+            for (const auto& [shortcut, value] : *custom) {
+                if (auto command = value.value<std::string>()) cfg.keybindings.custom.emplace(shortcut.str(), *command);
+            }
+        }
         cfg.keybindings.quit = read_value<std::string>(kb["quit"], "Super+Shift+E");
 
         const auto input = tbl["input"];
@@ -494,6 +597,9 @@ bool ConfigManager::parse_toml(const toml::table& tbl, Config& cfg) {
             read_value<double>(input["mouse"]["acceleration"], 1.0);
         cfg.input.mouse.natural_scrolling =
             read_value<bool>(input["mouse"]["natural_scrolling"], false);
+        cfg.input.mouse.left_handed = read_value<bool>(input["mouse"]["left_handed"], false);
+        cfg.input.mouse.touchpad_enabled = read_value<bool>(input["mouse"]["touchpad_enabled"], true);
+        cfg.input.mouse.acceleration_profile = read_value<std::string>(input["mouse"]["acceleration_profile"], "default");
         cfg.input.mouse.tap_to_click =
             read_value<bool>(input["mouse"]["tap_to_click"], true);
 
@@ -510,9 +616,11 @@ bool ConfigManager::parse_toml(const toml::table& tbl, Config& cfg) {
                 rule.width = static_cast<int>(read_value<int64_t>(rt["width"], 0));
                 rule.height = static_cast<int>(read_value<int64_t>(rt["height"], 0));
                 rule.refresh_rate =
-                    static_cast<int>(read_value<int64_t>(rt["refresh_rate"], 0));
-                rule.scale = static_cast<float>(read_value<double>(rt["scale"], 1.0));
-                rule.transform = static_cast<int>(read_value<int64_t>(rt["transform"], 0));
+                    static_cast<int>(std::clamp<int64_t>(read_value<int64_t>(rt["refresh_mhz"],
+                    std::clamp<int64_t>(read_value<int64_t>(rt["refresh_rate"], 0), 0, 1000) * 1000), 0, 1000000));
+                const auto scale = read_value<double>(rt["scale"], 1.0);
+                rule.scale = std::isfinite(scale) ? std::clamp(scale, 0.5, 4.0) : 1.0;
+                rule.transform = std::clamp<int64_t>(read_value<int64_t>(rt["transform"], 0), 0, 7);
                 rule.enabled = read_value<bool>(rt["enabled"], true);
                 rule.primary = read_value<bool>(rt["primary"], false);
             }
@@ -520,6 +628,14 @@ bool ConfigManager::parse_toml(const toml::table& tbl, Config& cfg) {
 
         cfg.workspaces.count = static_cast<int>(
             read_value<int64_t>(tbl["workspaces"]["count"], 9));
+        cfg.workspaces.default_workspace = std::clamp<int64_t>(
+            read_value<int64_t>(tbl["workspaces"]["default_workspace"], 1), 1, 32);
+        if (const auto* names = tbl["workspaces"]["names"].as_array()) {
+            for (const auto& item : *names) {
+                if (cfg.workspaces.names.size() >= 32) break;
+                cfg.workspaces.names.push_back(item.value_or(std::string{}));
+            }
+        }
         cfg.workspaces.per_monitor =
             read_value<bool>(tbl["workspaces"]["per_monitor"], true);
         cfg.workspaces.persistent =
@@ -534,7 +650,7 @@ bool ConfigManager::parse_toml(const toml::table& tbl, Config& cfg) {
             read_value<bool>(wm["center_floating"], true);
         cfg.window_management.border_width =
             static_cast<float>(read_value<double>(wm["border_width"], 2.0));
-        cfg.window_management.animate = read_value<bool>(wm["animate"], true);
+        cfg.window_management.animate = read_value<bool>(wm["animate"], cfg.window_management.animate);
         cfg.window_management.animation_duration = static_cast<int>(
             read_value<int64_t>(wm["animation_duration"], 150));
 
@@ -549,10 +665,15 @@ bool ConfigManager::parse_toml(const toml::table& tbl, Config& cfg) {
         } else {
             cfg.panel.position = PanelConfig::Position::Top;
         }
-        cfg.panel.height = static_cast<int>(read_value<int64_t>(panel["height"], 32));
+        cfg.panel.height = static_cast<int>(read_value<int64_t>(panel["height"], cfg.panel.height));
         cfg.panel.width = static_cast<int>(read_value<int64_t>(panel["width"], 0));
         cfg.panel.visible = read_value<bool>(panel["visible"], true);
         cfg.panel.auto_hide = read_value<bool>(panel["auto_hide"], false);
+        cfg.panel.show_empty_workspaces = read_value<bool>(panel["show_empty_workspaces"], false);
+        cfg.panel.show_date = read_value<bool>(panel["show_date"], true);
+        cfg.panel.clock_format = read_value<std::string>(panel["clock_format"], "HH:mm");
+        cfg.panel.workspace_style = read_value<std::string>(panel["workspace_style"], "filled");
+        cfg.panel.show_window_title = read_value<bool>(panel["show_window_title"], cfg.panel.show_window_title);
         if (auto modules = panel["modules"].as_array()) {
             cfg.panel.modules.clear();
             for (const auto& node : *modules) {
@@ -562,7 +683,19 @@ bool ConfigManager::parse_toml(const toml::table& tbl, Config& cfg) {
             }
         }
 
+        const auto dock = tbl["dock"];
+        cfg.dock.position = read_value<std::string>(dock["position"], "left") == "right" ? "right" : "left";
+        cfg.dock.icon_size = std::clamp<int64_t>(read_value<int64_t>(dock["icon_size"], 28), 16, 40);
+        cfg.dock.visible = read_value<bool>(dock["visible"], cfg.dock.visible);
+        cfg.dock.auto_hide = read_value<bool>(dock["auto_hide"], cfg.dock.auto_hide);
+        if (auto pins = dock["pinned_apps"].as_array()) {
+            for (const auto& node : *pins) {
+                if (auto id = node.value<std::string>(); id && !id->empty()) cfg.dock.pinned_apps.push_back(*id);
+            }
+        }
+
         if (auto apps = tbl["startup"]["applications"].as_array()) {
+            cfg.startup.applications.clear();
             for (const auto& node : *apps) {
                 if (auto value = node.value<std::string>()) {
                     cfg.startup.applications.push_back(*value);
@@ -570,8 +703,15 @@ bool ConfigManager::parse_toml(const toml::table& tbl, Config& cfg) {
             }
         }
 
+        if (auto apps = tbl["startup"]["disabled"].as_array()) {
+            for (const auto& node : *apps) {
+                if (auto value = node.value<std::string>()) cfg.startup.disabled.push_back(*value);
+            }
+        }
+
         const auto anim = tbl["animations"];
         cfg.animations.enabled = read_value<bool>(anim["enabled"], cfg.animations.enabled);
+        cfg.animations.shell = read_value<bool>(anim["shell"], cfg.animations.shell);
         cfg.animations.duration =
             static_cast<int>(read_value<int64_t>(anim["duration"], 150));
         cfg.animations.easing = read_value<std::string>(anim["easing"], "ease-out");
@@ -593,7 +733,11 @@ void ConfigManager::apply_defaults(Config& cfg) {
     cfg.workspaces = WorkspaceConfig{};
     cfg.window_management = WindowManagementConfig{};
     cfg.panel = PanelConfig{};
+    cfg.dock = DockConfig{};
     cfg.startup = StartupConfig{};
+#if SILENWM_HAS_SHELL
+    cfg.startup.applications.emplace_back("silen-panel");
+#endif
     cfg.animations = AnimationConfig{};
 }
 

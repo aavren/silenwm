@@ -4,18 +4,22 @@ name = "SilenWM"
 [layout]
 mode = "tiling"
 master_ratio = 0.60
-outer_gap = 8
+outer_gap = 6
 inner_gap = 6
 
 [appearance]
 border_width = 2
-focused_border = "#7292B2"
-unfocused_border = "#48525E"
-background = "#14171B"
-surface = "#1D2228"
-accent = "#7292B2"
-primary_text = "#C5CEDB"
-secondary_text = "#48525E"
+focused_border = "#A6ACB4"
+unfocused_border = "#303236"
+background = "#08090A"
+surface = "#0B0C0D"
+accent = "#A6ACB4"
+primary_text = "#E5E7EB"
+secondary_text = "#A0A2A6"
+font_family = "sans-serif"
+font_size = 12
+wallpaper = ""
+wallpaper_mode = "fill"
 
 [keybindings]
 terminal = "Super+Return"
@@ -31,6 +35,10 @@ move_left = "Super+Shift+H"
 move_down = "Super+Shift+J"
 move_up = "Super+Shift+K"
 move_right = "Super+Shift+L"
+resize_left = "Super+Ctrl+H"
+resize_down = "Super+Ctrl+J"
+resize_up = "Super+Ctrl+K"
+resize_right = "Super+Ctrl+L"
 workspace_1 = "Super+1"
 workspace_2 = "Super+2"
 workspace_3 = "Super+3"
@@ -65,6 +73,9 @@ sensitivity = 1.0
 acceleration = 1.0
 natural_scrolling = false
 tap_to_click = true
+left_handed = false
+touchpad_enabled = true
+acceleration_profile = "default"
 
 [monitors]
 [[monitors.rules]]
@@ -81,6 +92,8 @@ primary = false
 
 [workspaces]
 count = 9
+default_workspace = 1
+names = []
 per_monitor = true
 persistent = false
 
@@ -89,32 +102,36 @@ focus_follows_mouse = true
 click_to_focus = false
 center_floating = true
 border_width = 2.0
-animate = true
+animate = false
 animation_duration = 150
 
 [panel]
 position = "top"
-height = 32
+height = 28
 width = 0
 visible = true
 auto_hide = false
-modules = [
-    "launcher",
-    "workspaces",
-    "tasks",
-    "tray",
-    "network",
-    "audio",
-    "battery",
-    "clock",
-    "notifications",
-    "power"
-]
+show_empty_workspaces = false
+show_window_title = false
+show_date = true
+clock_format = "HH:mm"
+workspace_style = "filled"
+modules = ["workspaces", "clock", "network", "audio", "battery", "tray", "session"]
+
+[dock]
+visible = true
+position = "left"
+icon_size = 28
+auto_hide = false
+pinned_apps = []
 
 [startup]
+# Applications started once after the SilenWM session is ready.
 applications = []
+disabled = []
 
 [animations]
 enabled = false
+shell = true
 duration = 150
 easing = "ease-out"

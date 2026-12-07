@@ -1,15 +1,13 @@
 # SilenWM roadmap
 
-| Phase | Status | Milestone |
+| Area | Status | Milestone |
 | --- | --- | --- |
-| Foundation | Completed | Recover the C++ takeover tree and identify the active wlroots target, preserved Rust prototype, and unfinished components. |
-| Foundation | Completed | Build, stage, and uninstall the independent IPC client. Document the IPC contract. |
-| Foundation | Completed | Move the C++ project to the root, archive the Rust prototype locally, and verify a fresh wlroots 0.20.2 build, CTest, and staged installation. |
-| Foundation | In progress | Verify post-migration headless and nested startup with real clients and clean shutdown in a socket-enabled session. |
-| Window management | Completed | Test layout geometry and directional neighbor scoring independently of the compositor. |
-| Window management | In progress | Run the session smoke test with real clients. Check both split directions, retiling on close, workspaces, floating and fullscreen transitions, live IPC, and clean exit. Verify rendering, keyboard, mouse, and dialog behavior interactively. |
-| Window management | Planned | Validate XWayland and multi-output workflows and complete runtime output management. |
-| Desktop shell | Planned | Land a layer-shell panel with exclusive space, workspace indicators, active and pinned apps, and a desktop-entry launcher with keyboard navigation. |
-| Configuration | Planned | Deliver native Qt 6 settings backed by real configuration and live compositor actions. Introduce shared Event Horizon theming and add monitor, keyboard, wallpaper, and panel controls as their backends mature. |
-| Desktop services | Planned | Integrate tray, notifications, quick settings, audio, network, session controls, lock, clipboard, and screenshots. Validate PipeWire and XDG Desktop Portal screen sharing. |
-| Distribution | Planned | Validate Fedora and Arch builds, DRM on Intel, AMD and NVIDIA, display-manager startup, packaging, and session performance. |
+| Foundation | Complete | Root C++23 wlroots build, IPC CLI, an independent tiler and a native Qt layer-shell application transport. |
+| Desktop shell | Implemented | Shared Silen palette, panel, dock with pulsar launcher, upper-center launcher, integration menus, native Settings and multi-output wallpaper. |
+| Configuration | Implemented | Typed TOML transactions, live IPC snapshots, external edit watching, shortcut conflict checking and validated display trials with rollback. |
+| Installation | Implemented | Common installed and nested session startup, managed shell recovery, dependency capability checks, staging and manifest uninstall. |
+| Window management | In progress | Expand real-client coverage of directional keyboard input, pointer interactions, multi-output hotplug, fractional scaling and XWayland. Support window rules as the compositor model grows. |
+| Desktop services | In progress | Verify authorized physical network, audio, logind and libinput actions, StatusNotifier interfaces and service activation in standalone sessions. |
+| Desktop services | Planned | Native lock backend, notification center, screenshot integration, workspace overview and portal / screen-sharing support. |
+| Distribution | In progress | Validate clean supported package transactions, SDDM discovery, standalone DRM on Intel, AMD and NVIDIA and additional distribution mappings. |
+| Settings | Planned | Safe output enablement and primary designation, dynamic workspaces, compositor window corner radii, and expanded startup profiles. |

@@ -1,0 +1,21 @@
+# capability       Fedora (virtual provides)             Arch               Debian/Ubuntu          openSUSE                 Void
+cc                 gcc                                   gcc                gcc                    gcc                      gcc
+cxx                gcc-c++                               gcc                g++                    gcc-c++                  gcc
+cmake              cmake                                 cmake              cmake                  cmake                    cmake
+ninja              ninja-build                           ninja              ninja-build            ninja                    ninja
+pkgconfig          pkgconf-pkg-config                    pkgconf            pkg-config             pkg-config               pkg-config
+wlroots            pkgconfig(wlroots-0.20)               wlroots0.20        libwlroots-0.20-dev     wlroots-devel            wlroots-devel
+wayland            pkgconfig(wayland-client)             wayland            libwayland-dev          wayland-devel            wayland-devel
+protocols          wayland-protocols                     wayland-protocols  wayland-protocols       wayland-protocols-devel  wayland-protocols
+wlr-protocols      wlr-protocols-devel                   wlr-protocols      -                      -                        -
+xkbcommon          pkgconfig(xkbcommon)                  libxkbcommon       libxkbcommon-dev        libxkbcommon-devel       libxkbcommon-devel
+libinput           pkgconfig(libinput)                   libinput           libinput-dev            libinput-devel           libinput-devel
+pixman             pkgconfig(pixman-1)                   pixman             libpixman-1-dev         pixman-devel             pixman-devel
+qt                 pkgconfig(Qt6Widgets)                 qt6-base           qt6-base-dev            qt6-base-devel           qt6-base-devel
+qt-wayland         qt6-qtwayland                         qt6-wayland        qt6-wayland            qt6-wayland              qt6-wayland
+qt-images          qt6-qtimageformats                    qt6-imageformats   qt6-image-formats-plugins qt6-imageformats     qt6-imageformats
+jsoncpp            pkgconfig(jsoncpp)                    jsoncpp            libjsoncpp-dev          libjsoncpp-devel         jsoncpp-devel
+tomlplusplus       pkgconfig(tomlplusplus)               tomlplusplus       libtomlplusplus-dev     tomlplusplus-devel      tomlplusplus-devel
+xwayland           xorg-x11-server-Xwayland              xorg-xwayland      xwayland               xwayland                  xorg-server-xwayland
+gio                glib2                                 glib2              libglib2.0-bin          glib2-tools              glib
+python             python3                               python             python3                python3                  python3

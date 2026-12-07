@@ -1,66 +1,69 @@
 #pragma once
 
-#include <QMainWindow>
+#include "silenwm/common/config.hpp"
+#include "silenwm/shell/ipc_client.hpp"
+#include "silenwm/panel/model.hpp"
+#include "silenwm/panel/status.hpp"
+#include "silenwm/panel/system_menus.hpp"
+#include "silenwm/panel/tray.hpp"
+#include "silenwm/shell/layer_window.hpp"
+#include "silenwm/shell/theme.hpp"
+
+#include <QRect>
 #include <QTimer>
-#include <memory>
 
 namespace silenwm {
 
-class LauncherButton;
-class WorkspaceIndicator;
-class TaskManager;
-class SystemTray;
-class NetworkIndicator;
-class AudioIndicator;
-class BatteryIndicator;
-class Clock;
-class NotificationIndicator;
-class PowerMenu;
-class IpcClient;
-
-class Panel : public QMainWindow {
-    Q_OBJECT
-
+class Panel {
 public:
-    explicit Panel(QWidget* parent = nullptr);
-    ~Panel() override;
-
-    void set_position(Qt::Edge edge);
-    void set_height(int height);
-    void set_visible(bool visible);
-    void set_auto_hide(bool auto_hide);
-
-    void apply_config(const QJsonObject& config);
-
-public slots:
-    void on_ipc_connected();
-    void on_ipc_disconnected();
-    void on_ipc_event(const QString& event, const QJsonObject& payload);
+    Panel(const Config& config, QString socket, QString output);
+    bool start();
 
 private:
-    void setup_ui();
-    void setup_ipc();
-    void apply_theme();
-    void reserve_space();
+    struct Hit {
+        QRect rect;
+        QString key;
+        QString tooltip;
+        QJsonObject request;
+        QString trayAddress;
+    };
 
-    std::unique_ptr<LauncherButton> launcher_button_;
-    std::unique_ptr<WorkspaceIndicator> workspace_indicator_;
-    std::unique_ptr<TaskManager> task_manager_;
-    std::unique_ptr<SystemTray> system_tray_;
-    std::unique_ptr<NetworkIndicator> network_indicator_;
-    std::unique_ptr<AudioIndicator> audio_indicator_;
-    std::unique_ptr<BatteryIndicator> battery_indicator_;
-    std::unique_ptr<Clock> clock_;
-    std::unique_ptr<NotificationIndicator> notification_indicator_;
-    std::unique_ptr<PowerMenu> power_menu_;
+    void paint(QPainter& painter, QSize size);
+    void click(QPointF point, bool secondary = false);
+    void scroll(double delta);
+    void updateState(const QJsonObject& snapshot);
+    bool refreshModel();
+    void updateHover(QPointF point);
+    void showTooltip();
+    void scheduleClock();
+    void drawControl(QPainter& painter, const QRect& rect, const QString& key, bool active = false);
+    QPoint trayPosition(QPoint local) const;
 
-    std::unique_ptr<IpcClient> ipc_client_;
-    QTimer* ipc_reconnect_timer_ = nullptr;
-
-    Qt::Edge position_ = Qt::TopEdge;
-    int height_ = 32;
-    bool visible_ = true;
-    bool auto_hide_ = false;
+    ShellTheme theme_;
+    LayerWindow window_;
+    HoverFeedback hover_;
+    IpcClient ipc_;
+    PanelStatus status_;
+    SystemMenus menus_;
+    PanelTray tray_;
+    QTimer clock_, tooltipTimer_;
+    QJsonObject snapshot_;
+    PanelState state_;
+    QList<Hit> hits_;
+    QRect workspaceArea_;
+    QSize size_;
+    QString hoverKey_;
+    QString modelOutput_;
+    bool snapshotDirty_ = true;
+    int workspaceOffset_ = 0;
+    int activeWorkspace_ = -1;
+    const Qt::Edge edge_;
+    const bool vertical_;
+    PanelConfig config_;
+    const bool showEmpty_;
+    const bool showTitle_;
 };
+
+Qt::Edge panelEdge(PanelConfig::Position position);
 
 }  // namespace silenwm

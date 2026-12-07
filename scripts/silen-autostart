@@ -1,0 +1,99 @@
+#!/usr/bin/env python3
+"""Start configured applications and XDG autostart entries for one SilenWM session."""
+
+import configparser
+import json
+import os
+from pathlib import Path
+import shlex
+import shutil
+import subprocess
+import sys
+import tomllib
+
+
+def config_dirs():
+    user = os.environ.get("XDG_CONFIG_HOME") or str(Path.home() / ".config")
+    roots = [user] + (os.environ.get("XDG_CONFIG_DIRS") or "/etc/xdg").split(":")
+    return [Path(root) / "autostart" for root in roots if Path(root).is_absolute()]
+
+
+def read_entry(path):
+    parser = configparser.ConfigParser(interpolation=None, strict=False)
+    parser.optionxform = str
+    with path.open(encoding="utf-8") as file:
+        parser.read_file(file)
+    return parser["Desktop Entry"]
+
+
+def eligible(entry, desktops):
+    if entry.get("Type") != "Application" or entry.get("Hidden", "false").lower() == "true":
+        return False
+    only = set(entry.get("OnlyShowIn", "").split(";")) - {""}
+    never = set(entry.get("NotShowIn", "").split(";")) - {""}
+    executable = entry.get("TryExec")
+    return (not only or desktops & only) and not (desktops & never) and (
+        not executable or shutil.which(executable)
+    )
+
+
+def plan(commands, disabled, roots, desktops):
+    explicit = set()
+    enabled = []
+    for command in dict.fromkeys(commands):
+        if not isinstance(command, str) or command in disabled or command.strip() in {"silen-panel", ""}:
+            continue
+        enabled.append(command)
+        try:
+            args = shlex.split(command)
+        except ValueError:
+            continue
+        if args[:2] == ["gio", "launch"] and len(args) == 3:
+            explicit.add(Path(args[2]).name)
+    seen = set(explicit)
+    entries = []
+    for directory in roots:
+        for path in sorted(directory.glob("*.desktop")):
+            if path.name in seen:
+                continue
+            seen.add(path.name)
+            try:
+                entry = read_entry(path)
+            except (OSError, KeyError, ValueError, configparser.Error):
+                continue
+            if eligible(entry, desktops):
+                entries.append(path)
+    return enabled, entries
+
+
+def main():
+    nested = os.environ.get("SILENWM_NESTED") != "0"
+    if (not nested or os.environ.get("SILENWM_PRIVATE_BUS") == "1") and shutil.which("dbus-update-activation-environment"):
+        variables = ["WAYLAND_DISPLAY", "DISPLAY", "SILENWM_SOCKET", "XDG_CURRENT_DESKTOP",
+                     "XDG_SESSION_DESKTOP", "XDG_SESSION_TYPE"]
+        subprocess.run(["dbus-update-activation-environment", *([] if nested else ["--systemd"]),
+                        *[key for key in variables if key in os.environ]], check=False)
+    configured = os.environ.pop("SILENWM_STARTUP", None)
+    if configured is not None:
+        startup = json.loads(configured)
+    else:
+        config = os.environ.get("SILENWM_CONFIG")
+        try:
+            if config and Path(config).is_file():
+                with open(config, "rb") as file:
+                    startup = tomllib.load(file).get("startup", {})
+            else:
+                startup = {}
+        except (OSError, ValueError) as error:
+            print(f"Cannot load SilenWM startup applications: {error}", file=sys.stderr)
+            startup = {}
+    commands, entries = plan(startup.get("applications", []), startup.get("disabled", []),
+                             [] if nested else config_dirs(), {"SilenWM"})
+    children = [subprocess.Popen(["/bin/sh", "-c", command]) for command in commands]
+    children += [subprocess.Popen(["gio", "launch", entry]) for entry in entries]
+    for child in children:
+        child.wait()
+
+
+if __name__ == "__main__":
+    main()

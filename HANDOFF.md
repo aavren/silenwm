@@ -1,65 +1,23 @@
-# SilenWM development handoff
+# SilenWM Phase 4 handoff
 
-## Repository migration
+The active compositor target is `src/core/compositor.cpp` with `src/core/ipc.cpp`, the active tiler is `src/core/tiling.cpp`, and the CLI is `src/ipc/silenctl.cpp`. Follow the root CMake target graph to see linked code. Older backend, split core, protocol, layout, panel widget and Settings page prototypes outside that graph remain in the repository. The Rust archive remains local and independent of the build.
 
-The repository root is the C++23 CMake project. It builds the wlroots compositor from `src/main.cpp`, `src/core/compositor.cpp`, `src/core/ipc.cpp`, and the shared configuration, logging, and tiling code. It also builds `silenctl` and the layout test. The active build uses no Rust source, Cargo files, or Rust tooling. The panel and settings prototypes remain in `src/` and `include/` for future integration.
+## Architecture and fixes
 
-The C++ project files were moved from `cpp/` and verified byte for byte. `config/silenwm.toml` is the C++ sample, and `config/silenwm.desktop` is the session entry. Both older configuration files and the original source are in the Rust archive. The obsolete CMake and Ninja build trees were removed.
+- `silen-session` is shared by the display manager and development runner. The compositor starts the managed panel after backend and socket initialization, tracks child processes through SIGCHLD, and restarts the shell after a crash. A settings or startup application list no longer controls whether the managed shell starts.
+- The panel, dock, launcher, system menus and native Settings use the same palette and typography. The dock pulsar is based on the installed Silen Linux Welcome identity and the palette follows the requested tokens. Website screenshots were unavailable in the workspace.
+- Settings updates validate a typed patch against the effective TOML configuration. A same-user file lock serializes changes. Updates preserve unrelated TOML values and atomically replace the file before publishing accepted values. External edits are watched with inotify. TOML formatting and comments may be normalized during a settings write.
+- Wallpaper runs inside the existing shell process with one input-transparent background surface per selected output. Image decoding and thumbnail generation run off the Qt GUI thread. Background placement is independent of panel and dock reservations.
+- Display trials use real backend mode, scale, orientation and position data. Changes are tested with wlroots and committed temporarily. Keep persists a monitor rule, and failure or timeout attempts rollback. Physical enable/disable and primary designation remain unsupported.
+- The audit addressed desktop startup duplication, idle child polling, unsafe child-side environment setup, layer placement, workspace count changes, output reassignment and view animation during unmap. Configured floating layout now affects new windows. Directional keyboard resizing is available for floating windows and the master split.
+- Nested sessions receive the child Wayland address and restrict host-wide service changes. Network credentials go through a volatile NetworkManager D-Bus profile. Disabled or masked XDG startup entries are respected.
 
-### Local Rust archive
+## Verification
 
-The archive branch is `archive/rust-prototype` at commit `6fba6a793e92b6c049dc10c7299bb34f901df430`. The usual checkout's Git metadata was mounted read-only, so the verified branch lives in the ignored local bare repository `.silenwm-archive/rust.git`. The earlier development status is preserved verbatim in `.silenwm-archive/DEVELOPMENT_STATUS.md`. The archive contains its own Git objects. No remote was modified.
+Run the development and staging checks in [README](README.md) and [Installation](docs/installation.md). The baseline build passed all three existing CTest suites. The Phase 4 clean build and `just test` passed all five suites, covering tiling, settings, installation, application discovery and panel models. The settings tests cover validation, atomic persistence, unrelated configuration, shortcut conflicts and wallpaper fallback. The installation tests stage and uninstall a second installation and check package mapping and XDG autostart fixtures.
 
-Inspect the archive from the repository root:
+The nested smoke test exercises the managed panel and dock, launcher, Silen Settings, two XDG clients, live settings, display trials, wallpaper layers and session teardown. The final nested run passed with two Kitty clients, a timeout-driven display rollback and a wallpaper restored on two outputs after restarting. Both staged installation and staged uninstall passed. An earlier smoke run reached the Kitty close-confirmation prompt. The harness now disables that prompt for its Kitty test clients. Interactive keyboard recording and pointer actions, display manager login, physical DRM outputs and service authorization remain manual verification tasks.
 
-```sh
-git --git-dir=.silenwm-archive/rust.git log --oneline archive/rust-prototype
-git --git-dir=.silenwm-archive/rust.git fsck --full
-```
+Five-second idle samples on Silen Linux 1.5 with wlroots 0.20.2, Qt 6.11.2, Linux 7.2.11, Intel i7-7700K and nested Wayland/Pixman. The first sample measured **1.40% of one CPU core and 22.3 MiB RSS** for the compositor and **0.20% and 40.9 MiB RSS** for the panel process. The final sample measured **0.00% and 19.8 MiB RSS** for the compositor and **0.00% and 41.3 MiB RSS** for the panel process. These samples preceded wallpaper selection and reflect the measurement resolution and this machine's Debug build.
 
-To import the archive branch into the main checkout when its Git metadata is writable:
-
-```sh
-git fetch ./.silenwm-archive/rust.git \
-    refs/heads/archive/rust-prototype:refs/heads/archive/rust-prototype
-```
-
-## Verified on the migrated tree
-
-- A fresh GCC and Ninja build of the full C++ project succeeded on Silen Linux 1.5 with wlroots 0.20.2. The compiler reported two unused helper warnings in the existing compositor source.
-- CTest passed the tiling test, covering horizontal and vertical splits, grid, gaps, fitted borders, tiny outputs, and directional neighbor scoring.
-- Staged installation produced `silenwm`, `silenctl`, the sample TOML, and the Wayland session entry. The manifest-based uninstall removed all four staged files. The session entry retains the `DesktopNames` key, also present in the installed COSMIC session entry. The generic `desktop-file-validate` utility rejects that key in application entries.
-- SilenWM was reported to have started under a nested Wayland session on the host before the migration. In this execution environment the post-migration nested smoke test reached wlroots and received `EPERM` while connecting to the parent Wayland display. The headless attempt created its Pixman renderer and received `EPERM` when binding the Wayland socket. Live IPC, rendering, input, and clean exit require a session that permits local Unix sockets.
-
-## Build and test
-
-```sh
-cmake -S . -B build-dev -G Ninja -DCMAKE_BUILD_TYPE=Debug
-cmake --build build-dev
-ctest --test-dir build-dev --output-on-failure
-
-python3 tests/session-smoke.py build-dev
-python3 tests/session-smoke.py build-dev --backend wayland \
-    --client foot --client weston-simple-shm
-
-stage_dir=$(mktemp -d)
-cmake --install build-dev --prefix "$stage_dir"
-cmake --build build-dev --target uninstall
-```
-
-The verified fresh build used a temporary directory, `/tmp/silenwm-root-build.knwQab`, in place of `build-dev`. For a CLI-only build, configure with `-DSILENWM_BUILD_COMPOSITOR=OFF`. The [README](README.md) includes nested launch, logging, and shutdown instructions. The [IPC reference](IPC.md) describes the live protocol.
-
-## Implementation and remaining work
-
-- The compositor implements nested and headless wlroots backends, XDG toplevels and popups, layer-shell surfaces, XWayland integration, workspace management, and TOML-configured bindings. Output-mode and workspace-count settings currently apply at output setup.
-- Both tiling orientations, directional focus and tile swaps, floating and fullscreen transitions, and dialog placement are implemented. The smoke runner exercises real XDG windows and verifies retiling and teardown when sockets are available. Keyboard, pointer, rendering, and dialog behavior also need interactive verification.
-- The active IPC server accepts same-user peers and exchanges newline-delimited JSON. Previous offline fixtures passed request validation, dispatch, and configuration reload, including preserving explicit bindings and keeping the active settings on parse failure.
-- Output management still lacks client apply/test handlers. XWayland, layer-shell exclusive zones, multi-output operation, and DRM need integration tests. The Qt panel and settings sources remain unfinished, and the launcher is planned.
-
-Run both smoke modes in a socket-enabled session after a clean root build. Once the nested session passes with real clients, the next desktop milestone is a layer-shell panel backed by IPC workspace and window state.
-
-## Files changed in the migration
-
-- Moved `CMakeLists.txt`, `IPC.md`, `cmake/`, the C++ `config/`, `include/`, `src/`, and `tests/` into the repository root.
-- Retired the old Rust `src/`, Cargo files, legacy configuration, and obsolete generated build trees. Preserved the earlier development status in the local archive.
-- Updated `.gitignore`, `README.md`, `HANDOFF.md`, and `ROADMAP.md`.
+The ASan and UBSan build could not link because the host is missing the sanitizer runtimes. The Qt WebP plugin is also absent on this host. PNG rendering and fallback were verified, and WebP decoding remains unverified locally. The automatic dependency check detects the missing runtime plugin.

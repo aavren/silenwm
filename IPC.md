@@ -1,30 +1,29 @@
 # SilenWM IPC
 
-The compositor listens on `$XDG_RUNTIME_DIR/silenwm-ipc-<PID>.sock` and logs the full path at startup. The runtime directory must belong to the current user and have mode `0700`. The socket uses mode `0600` and the server accepts peers with the same effective user ID.
+The compositor listens on `$XDG_RUNTIME_DIR/silenwm-ipc-<PID>.sock`. The runtime directory must belong to the current user with mode `0700`. The socket uses mode `0600` and checks peer credentials. The session exports `SILENWM_SOCKET` to child applications. `silenctl` selects `--socket PATH`, then `SILENWM_SOCKET`, then a unique runtime socket.
 
-`silenctl` selects a socket using `--socket PATH`, then `SILENWM_SOCKET`, then discovery when exactly one SilenWM socket exists in the runtime directory. A compositor-launched command inherits `SILENWM_SOCKET` when the listener is available. If an abnormal exit leaves a stale socket, use the path logged by the active session.
+The Unix stream carries newline-delimited JSON. Keep request lines under 16 KiB. A connection receives a state snapshot immediately. State updates can arrive between requests and their replies, so keep one request outstanding per connection. Clients that queue more than 1 MiB of outgoing data are disconnected.
 
-## Messages
+State snapshots include version, Git revision, wlroots version, backend, renderer, valid configuration status, typed settings, outputs, workspaces, windows, mapped layer surfaces and libinput capability flags. Window identifiers are process-local. Workspace indices are zero-based and per-output. Window and layer coordinates are logical pixels. Output modes give physical dimensions and refresh in millihertz. Output `width` and `height` describe the usable logical rectangle after reservations.
 
-The Unix stream carries newline-delimited JSON. Keep request lines under 16 KiB, excluding the newline. A new connection receives a state snapshot. State updates can arrive between requests and their replies. Use one outstanding command per connection when matching replies. Slow clients are disconnected if more than 1 MiB of outgoing data would queue for them.
-
-A state snapshot has `type: "state"`, compositor and version strings, a `config_valid` flag, and `outputs`, `windows`, and `workspaces` arrays. Window IDs are scoped to one compositor process. Workspace indices are zero-based and per-output. Window coordinates and the output's usable geometry are expressed in logical pixels.
-
-Each request contains a `command` string. Control commands return `{"ok":true}` or `{"ok":false,"error":"…"}`. The `get_state` command returns a snapshot. `silenctl state` uses the snapshot delivered at connection time.
-
-Use the `windows` array to find a window ID, the `workspaces` array to list workspaces, and the `outputs` array to check each display's active workspace and usable area. The window rectangle describes the surface area inside any reserved tiling border.
-
-| Wire command | Arguments | `silenctl` |
+| Wire command | Arguments | CLI |
 | --- | --- | --- |
-| `get_state` | | `state` |
-| `focus_window` | Integer `id` | `focus-window ID` |
-| `close_window` | Integer `id` | `close-window ID` |
-| `toggle_floating` | Integer `id` | `toggle-floating ID` |
-| `toggle_fullscreen` | Integer `id` | `toggle-fullscreen ID` |
-| `focus_workspace` | Integer `index`, optional output name `output` | `focus-workspace INDEX [OUTPUT]` |
-| `move_window_to_workspace` | Integer window `id` and workspace `index` | `move-window-to-workspace ID INDEX` |
-| `launch` | Shell command string `exec` | `launch 'COMMAND'` |
-| `reload_config` | | `reload-config` |
-| `quit` | | `quit` |
+| `get_state` | | `silenctl state` |
+| `get_settings` | | `silenctl settings` |
+| `set_settings` | Typed nested object `changes` grouped by settings section | `silenctl set-settings '{"panel":{"height":32}}'` |
+| `focus_window`, `close_window`, `toggle_floating`, `toggle_fullscreen` | Integer `id` | Corresponding hyphenated command with ID |
+| `focus_workspace` | Integer `index`, optional output name `output` | `silenctl focus-workspace INDEX [OUTPUT]` |
+| `move_window_to_workspace` | Integer `id` and `index` | `silenctl move-window-to-workspace ID INDEX` |
+| `open_launcher` | | `silenctl open-launcher` |
+| `launch` | String `exec` | `silenctl launch 'COMMAND'` |
+| `try_display` | `output`, `scale`, `x`, `y`, `transform`, optional `mode` object with `width`, `height`, `refresh_mhz` | |
+| `confirm_display`, `revert_display` | | |
+| `record_shortcut` | Boolean `active`. Temporarily suspends global shortcuts with Silen Settings focused. | |
+| `reload_config` | | `silenctl reload-config` |
+| `quit` | | `silenctl quit` |
 
-An omitted output selects the focused output. `launch` acknowledges that the process was started. It runs the supplied string through `/bin/sh -c`, and the reply does not carry the child's eventual exit status. Give it commands you intend to run. The reload command reports a failed configuration load and retains the previously loaded settings. Output mode and workspace count are applied during output setup and currently require restarting the session.
+Control replies contain `ok` and an `error` on failure. `set_settings` applies a single validated patch or rejects it as a whole. Lists and maps supplied as field values replace that field. Persistence is complete before the accepted configuration is broadcast. `get_settings` returns the effective typed values, including defaults. The appearance section uses absolute wallpaper paths inside `~/Pictures/Wallpapers/`. An empty global path selects the solid fallback. To remove an output override, omit that output from the replacement `output_wallpapers` map.
+
+Display trials accept one active output at a time and expire after 15 seconds. Only advertised modes with a restorable previous mode are available for runtime mode changes. Enable/disable is outside the trial API. `confirm_display` writes the accepted setup as a named monitor rule and `revert_display` restores the previous settings.
+
+`launch` runs commands as the session user through `/bin/sh -c`, with the current SilenWM environment. Its reply reports process startup, and the child's eventual exit status is independent of the reply. Settings requests never execute command text while validating keyboard shortcuts.

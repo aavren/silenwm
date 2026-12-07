@@ -1,5 +1,6 @@
 #include "silenwm/core/ipc.hpp"
 #include "silenwm/core/compositor.hpp"
+#include "silenwm/common/settings.hpp"
 #include "silenwm/common/logging.hpp"
 
 #include <json/json.h>
@@ -233,7 +234,21 @@ std::string IpcServer::process_line(const std::string& line) {
     if (command == "get_state") {
         return compositor_->state_json() + "\n";
     }
-    if (command == "focus_window") {
+    if (command == "get_settings") {
+        Json::Value reply;
+        reply["ok"] = true;
+        reply["settings"] = settings_values(compositor_->config());
+        return json_line(reply);
+    }
+    if (command == "set_settings") {
+        ok = compositor_->set_settings(root["changes"], response);
+    } else if (command == "try_display") {
+        ok = compositor_->try_display(root, response);
+    } else if (command == "confirm_display" || command == "revert_display") {
+        ok = compositor_->finish_display(command == "confirm_display", response);
+    } else if (command == "record_shortcut") {
+        ok = root["active"].isBool() && compositor_->record_shortcut(root["active"].asBool());
+    } else if (command == "focus_window") {
         ok = compositor_->focus_view(root.get("id", 0).asInt());
     } else if (command == "close_window") {
         ok = compositor_->close_view(root.get("id", 0).asInt());
@@ -247,6 +262,8 @@ std::string IpcServer::process_line(const std::string& line) {
     } else if (command == "move_window_to_workspace") {
         ok = compositor_->move_view_to_workspace(root.get("id", 0).asInt(),
                                                  root.get("index", -1).asInt());
+    } else if (command == "open_launcher") {
+        ok = compositor_->open_launcher();
     } else if (command == "launch") {
         ok = compositor_->launch(root.get("exec", "").asString());
     } else if (command == "reload_config") {

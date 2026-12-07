@@ -6,8 +6,11 @@ import json
 import os
 from pathlib import Path
 import signal
+import shlex
 import socket
 import subprocess
+import struct
+import zlib
 import tempfile
 import time
 
@@ -23,10 +26,67 @@ def wait_for(check, description, compositor):
     raise RuntimeError(f"Timed out waiting for {description}")
 
 
+def make_wallpaper(path):
+    def chunk(name, data):
+        return struct.pack(">I", len(data)) + name + data + struct.pack(">I", zlib.crc32(name + data))
+
+    path.parent.mkdir(parents=True)
+    pixels = b"".join(b"\0" + b"\x10\x40\x70" * 16 for _ in range(16))
+    path.write_bytes(b"\x89PNG\r\n\x1a\n" +
+                     chunk(b"IHDR", struct.pack(">IIBBBBB", 16, 16, 8, 2, 0, 0, 0)) +
+                     chunk(b"IDAT", zlib.compress(pixels)) + chunk(b"IEND", b""))
+
+
+def send_request(path, command):
+    with socket.socket(socket.AF_UNIX) as peer:
+        peer.settimeout(4)
+        peer.connect(str(path))
+        with peer.makefile("rb") as stream:
+            assert json.loads(stream.readline())["type"] == "state"
+            payload = (json.dumps(command) + "\n").encode()
+            peer.sendall(payload[:4])
+            peer.sendall(payload[4:])
+            while line := stream.readline():
+                reply = json.loads(line)
+                if "ok" in reply:
+                    return reply
+    raise RuntimeError(f"No reply for {command['command']}")
+
+
+def panel_process(compositor):
+    task_dir = Path(f"/proc/{compositor.pid}/task/{compositor.pid}")
+    for child in (task_dir / "children").read_text().split():
+        try:
+            if Path(f"/proc/{child}/comm").read_text().strip() == "silen-panel":
+                return int(child)
+        except FileNotFoundError:
+            continue
+
+
+def idle_sample(compositor):
+    ids = [compositor.pid, panel_process(compositor)]
+    ids = [pid for pid in ids if pid]
+    hz = os.sysconf("SC_CLK_TCK")
+
+    def snapshot(pid):
+        stat = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[-1].split()
+        return int(stat[11]) + int(stat[12]), int(stat[21]) * os.sysconf("SC_PAGE_SIZE")
+
+    before = [snapshot(pid) for pid in ids]
+    start = time.monotonic()
+    time.sleep(5)
+    elapsed = time.monotonic() - start
+    for pid, (ticks, _rss) in zip(ids, before):
+        after, rss = snapshot(pid)
+        name = Path(f"/proc/{pid}/comm").read_text().strip()
+        print(f"{name} PID {pid}: {(after - ticks) * 100 / hz / elapsed:.2f}% CPU, {rss / 1024 / 1024:.1f} MiB RSS "
+              f"over {elapsed:.1f} seconds")
+
+
 def smoke(args):
     build = args.build_dir.resolve()
     env = dict(os.environ, WLR_BACKENDS=args.backend, WLR_RENDERER="pixman",
-               SILENWM_DISABLE_XWAYLAND="1")
+               SILENWM_DISABLE_XWAYLAND="1", SILENWM_NESTED="1")
     for variable in ("WAYLAND_SOCKET", "DISPLAY", "SILENWM_SOCKET"):
         env.pop(variable, None)
     if args.backend == "wayland":
@@ -43,13 +103,23 @@ def smoke(args):
     with tempfile.TemporaryDirectory(prefix="silenwm-smoke-") as directory:
         runtime = Path(directory)
         config = runtime / "config.toml"
-        pristine = "[layout]\ninner_gap = 11\n"
+        startup = "[startup]\napplications = []\n"
+        pristine = startup + "[layout]\n"
         config.write_text(pristine)
-        env.update(XDG_RUNTIME_DIR=directory, SILENWM_CONFIG=str(config))
+        env.update(XDG_RUNTIME_DIR=directory, HOME=str(runtime / "home"),
+                   XDG_CONFIG_HOME=str(runtime / "config"), XDG_CACHE_HOME=str(runtime / "cache"),
+                   XDG_STATE_HOME=str(runtime / "state"), SILENWM_CONFIG=str(config))
+        data = build / "share" if (build / "share").is_dir() else build.parent / "share"
+        env["XDG_DATA_DIRS"] = str(data) + ":" + env.get("XDG_DATA_DIRS", "/usr/local/share:/usr/share")
+        image = runtime / "home/Pictures/Wallpapers/Smoke.png"
+        make_wallpaper(image)
+        executable = build / ("silen-session" if args.shell else "silenwm")
         with (runtime / "compositor.log").open("w+") as log:
-            compositor = subprocess.Popen([build / "silenwm"], env=env, stdout=log,
+            compositor = subprocess.Popen([executable], env=env, stdout=log,
                                           stderr=subprocess.STDOUT, start_new_session=True)
-            socket_path = runtime / f"silenwm-ipc-{compositor.pid}.sock"
+            socket_path = None
+            def ready_socket():
+                return next(iter(runtime.glob("silenwm-ipc-*.sock")), None)
 
             def ctl(*command, expected=0):
                 result = subprocess.run([build / "silenctl", "--socket", str(socket_path), *command],
@@ -62,7 +132,15 @@ def smoke(args):
                 return ctl("state")
 
             try:
-                wait_for(socket_path.is_socket, "IPC socket", compositor)
+                socket_path = wait_for(ready_socket, "IPC socket", compositor)
+                compositor_pid = int(socket_path.name.removeprefix("silenwm-ipc-").removesuffix(".sock"))
+                if compositor_pid != compositor.pid:
+                    class CompositorProcess:
+                        pid = compositor_pid
+
+                    compositor_process = CompositorProcess()
+                else:
+                    compositor_process = compositor
                 assert len(state()["outputs"]) == 1
                 with socket.socket(socket.AF_UNIX) as peer:
                     peer.settimeout(4)
@@ -84,26 +162,123 @@ def smoke(args):
                 config.write_text(pristine)
                 ctl("reload-config")
 
+                settings = send_request(socket_path, {"command": "get_settings"})
+                assert settings["ok"] and settings["settings"]["layout"]["inner_gap"] == 6
+                bad = send_request(socket_path, {"command": "set_settings", "changes": {"layout": {"inner_gap": -4}}})
+                assert not bad["ok"] and state()["settings"]["layout"]["inner_gap"] == 6
+                good = send_request(socket_path, {"command": "set_settings", "changes": {"layout": {"inner_gap": 7}}})
+                assert good["ok"] and state()["settings"]["layout"]["inner_gap"] == 7
+                config.write_text(pristine)
+                wait_for(lambda: state()["settings"]["layout"]["inner_gap"] == 6, "externally edited configuration", compositor)
+                if args.shell:
+                    panel = build / "silen-panel"
+                    launcher = build / "silen-launcher"
+                    if not panel.is_file() or not launcher.is_file():
+                        raise RuntimeError("The shell test requires both shell executables")
+                    output = state()["outputs"][0]
+                    before = dict(output, x=output["position_x"], y=output["position_y"],
+                                  width=output["pixel_width"], height=output["pixel_height"])
+
+                    def panel_reserved_space():
+                        snapshot = state()
+                        layers = {item["namespace"]: item for item in snapshot["layer_surfaces"]}
+                        panel_layer = layers.get("silen-panel")
+                        if not panel_layer or "silen-dock" not in layers:
+                            return None
+                        assert panel_layer["exclusive_zone"] == 28
+                        assert panel_layer["x"] == before["x"] and panel_layer["width"] == before["width"]
+                        assert panel_layer["y"] == before["y"]
+                        output = snapshot["outputs"][0]
+                        assert output["height"] == before["height"] - 28
+                        assert output["y"] == before["y"] + 28
+                        assert layers["silen-dock"]["exclusive_zone"] == 0
+                        assert output["width"] == before["width"]
+                        assert output["x"] == before["x"]
+                        return output
+
+                    with_panel = wait_for(panel_reserved_space, "the panel exclusive zone", compositor)
+                    old_panel = wait_for(lambda: panel_process(compositor_process), "managed panel process", compositor)
+                    os.kill(old_panel, signal.SIGTERM)
+                    wait_for(lambda: (pid := panel_process(compositor_process)) and pid != old_panel,
+                             "automatic panel recovery", compositor)
+                    wait_for(panel_reserved_space, "restarted shell reservations", compositor)
+                    if args.idle:
+                        idle_sample(compositor_process)
+                    assert send_request(socket_path, {"command": "set_settings", "changes": {
+                        "appearance": {"wallpaper": str(image), "wallpaper_mode": "fit"},
+                        "panel": {"height": 32}}})["ok"]
+                    def desktop_changed():
+                        layers = {item["namespace"]: item for item in state()["layer_surfaces"]}
+                        return (layers.get("silen-panel", {}).get("exclusive_zone") == 32 and
+                                layers.get("silen-wallpaper", {}).get("exclusive_zone") == -1)
+                    wait_for(desktop_changed, "live wallpaper and panel updates", compositor)
+                    assert str(image) in config.read_text()
+                    assert send_request(socket_path, {"command": "set_settings", "changes": {
+                        "panel": {"height": 28}}})["ok"]
+                    wait_for(panel_reserved_space, "restored panel height", compositor)
+                    assert send_request(socket_path, {"command": "open_launcher"})["ok"]
+                    def launcher_placement():
+                        for layer in state()["layer_surfaces"]:
+                            if layer["namespace"] != "silen-launcher":
+                                continue
+                            assert layer["exclusive_zone"] == 0
+                            assert abs(2 * (layer["x"] - with_panel["x"]) + layer["width"] - with_panel["width"]) <= 2
+                            assert layer["y"] >= with_panel["y"]
+                            assert layer["y"] <= with_panel["y"] + with_panel["height"] // 3
+                            return layer
+                        return None
+
+                    wait_for(launcher_placement, "the launcher overlay", compositor)
+                    assert state()["outputs"][0] == with_panel
+                    assert not state()["windows"]
+                    assert send_request(socket_path, {"command": "open_launcher"})["ok"]
+                    wait_for(lambda: not any(item["namespace"] == "silen-launcher"
+                                             for item in state()["layer_surfaces"]), "the launcher to close", compositor)
+                    ctl("launch", "exec silen-settings")
+                    settings_window = wait_for(lambda: next((window for window in state()["windows"]
+                        if window["app_id"] == "silen-settings"), None), "native Silen Settings window", compositor)
+                    ctl("close-window", str(settings_window["id"]))
+                    wait_for(lambda: not state()["windows"], "Settings window to close", compositor)
+
                 if args.client:
                     for client in (args.client * 2 if len(args.client) == 1 else args.client):
+                        argv = shlex.split(client)
+                        if Path(argv[0]).name == "kitty" and "confirm_os_window_close" not in client:
+                            # Keep an application-level confirmation prompt from blocking an IPC close test.
+                            client += " -o confirm_os_window_close=0"
                         ctl("launch", client)
 
                     def two_windows():
-                        windows = state()["windows"]
-                        return windows if len(windows) == 2 else None
+                        snapshot = state()
+                        if len(snapshot["windows"]) != 2:
+                            return None
+                        if args.shell:
+                            dock = next((layer for layer in snapshot["layer_surfaces"]
+                                         if layer["namespace"] == "silen-dock"), None)
+                            if dock is None or dock["exclusive_zone"] != 52:
+                                return None
+                            assert dock["exclusive_zone"] == 52 and dock["width"] == 52
+                            assert dock["x"] == with_panel["x"]
+                            output = snapshot["outputs"][0]
+                            assert output["width"] == with_panel["width"] - 52
+                            assert output["x"] == with_panel["x"] + 52
+                            assert abs(2 * (dock["y"] - output["y"]) + dock["height"] - output["height"]) <= 2
+                        return snapshot["windows"]
 
                     windows = wait_for(two_windows, "two XDG windows", compositor)
                     first, second = sorted(windows, key=lambda window: window["x"])
-                    assert second["x"] - (first["x"] + first["width"]) == 15
+                    assert second["x"] - (first["x"] + first["width"]) == 6 + 2 * 2
                     assert first["y"] == second["y"]
+                    usable = state()["outputs"][0]
+                    for window in (first, second):
+                        assert window["y"] == usable["y"] + 6 + 2
+                        assert window["y"] + window["height"] <= usable["y"] + usable["height"]
 
-                    config.write_text(pristine + 'mode = "vertical"\n')
-                    ctl("reload-config")
+                    assert send_request(socket_path, {"command": "set_settings", "changes": {"layout": {"mode": "vertical"}}})["ok"]
                     top, bottom = sorted(state()["windows"], key=lambda window: window["y"])
-                    assert bottom["y"] - (top["y"] + top["height"]) == 15
+                    assert bottom["y"] - (top["y"] + top["height"]) == 6 + 2 * 2
                     assert top["x"] == bottom["x"]
-                    config.write_text(pristine)
-                    ctl("reload-config")
+                    assert send_request(socket_path, {"command": "set_settings", "changes": {"layout": {"mode": "tiling"}}})["ok"]
 
                     window_id = str(first["id"])
 
@@ -122,16 +297,82 @@ def smoke(args):
                     ctl("focus-window", window_id)
                     assert window()["focused"]
                     ctl("close-window", window_id)
-                    wait_for(lambda: len(state()["windows"]) == 1,
-                             "the XDG client to close", compositor)
+                    def first_closed():
+                        snapshot = state()
+                        if any(item["id"] == first["id"] for item in snapshot["windows"]):
+                            return None
+                        return snapshot
+                    wait_for(first_closed, "the XDG client to close", compositor)
                     ctl("focus-workspace", "0")
                     remaining = state()
-                    assert remaining["windows"][0]["width"] == remaining["outputs"][0]["width"] - 20
+                    assert remaining["windows"][0]["width"] == remaining["outputs"][0]["width"] - 16
+                    if args.shell:
+                        ctl("close-window", str(remaining["windows"][0]["id"]))
 
+                        def empty_dock():
+                            snapshot = state()
+                            if snapshot["windows"] or not any(layer["namespace"] == "silen-dock" and
+                                layer["exclusive_zone"] == 0 for layer in snapshot["layer_surfaces"]):
+                                return False
+                            return snapshot["outputs"][0] == with_panel
+
+                        wait_for(empty_dock, "dock to return to its launcher-only state", compositor)
+
+                trial = {"command": "try_display", "output": state()["outputs"][0]["name"],
+                         "scale": 1.25, "x": 20, "y": 30, "transform": 0}
+                result = send_request(socket_path, trial)
+                assert result["ok"], result
+                assert state()["outputs"][0]["position_x"] == 20
+                assert send_request(socket_path, {"command": "revert_display"})["ok"]
+                assert state()["outputs"][0]["position_x"] == 0
+                assert send_request(socket_path, trial)["ok"]
+                timeout = time.monotonic() + 17
+                while state()["display_trial"] and time.monotonic() < timeout:
+                    time.sleep(.25)
+                assert not state()["display_trial"] and state()["outputs"][0]["position_x"] == 0
+                trial["scale"] = 1.0
+                assert send_request(socket_path, trial)["ok"]
+                assert send_request(socket_path, {"command": "confirm_display"})["ok"]
+                assert "refresh_mhz" in config.read_text()
                 ctl("quit")
                 assert compositor.wait(timeout=6) == 0
                 assert not socket_path.exists()
+                if args.shell:
+                    second_env = dict(env, WLR_WL_OUTPUTS="2", WLR_HEADLESS_OUTPUTS="2")
+                    with subprocess.Popen([executable], env=second_env, stdout=log,
+                                          stderr=subprocess.STDOUT, start_new_session=True) as restarted:
+                        try:
+                            socket_path = wait_for(ready_socket, "restarted session IPC socket", restarted)
+                            def restored_wallpaper():
+                                snapshot = state()
+                                if snapshot["settings"]["appearance"]["wallpaper"] != str(image):
+                                    return None
+                                layers = [item["output"] for item in snapshot["layer_surfaces"]
+                                          if item["namespace"] == "silen-wallpaper"]
+                                return snapshot if len(set(layers)) == 2 else None
+                            snapshot = wait_for(restored_wallpaper, "persistent wallpaper on two outputs", restarted)
+                            assert len(snapshot["outputs"]) == 2
+                            output = snapshot["outputs"][1]["name"]
+                            assert send_request(socket_path, {"command": "set_settings", "changes": {
+                                "appearance": {"output_wallpapers": {output: str(image)}}}})["ok"]
+                            image.unlink()
+                            assert state()["settings"]["appearance"]["wallpaper"] == str(image)
+                            ctl("quit")
+                            assert restarted.wait(timeout=6) == 0
+                        finally:
+                            if restarted.poll() is None:
+                                restarted.terminate()
+                                try:
+                                    restarted.wait(timeout=3)
+                                except subprocess.TimeoutExpired:
+                                    restarted.kill()
+                                    restarted.wait()
             except Exception:
+                if socket_path and socket_path.exists():
+                    try:
+                        print("Last live state:", json.dumps(state(), separators=(",", ":")))
+                    except (RuntimeError, subprocess.SubprocessError):
+                        pass
                 log.seek(0)
                 print(log.read())
                 raise
@@ -149,6 +390,8 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("build_dir", type=Path)
     parser.add_argument("--backend", choices=("headless", "wayland"), default="headless")
+    parser.add_argument("--idle", action="store_true", help="Sample idle CPU and resident memory for five seconds")
+    parser.add_argument("--shell", action="store_true", help="Check panel reservation and launcher overlay")
     parser.add_argument("--client", action="append",
                         help="One XDG application command, repeatable for two different apps")
     args = parser.parse_args()

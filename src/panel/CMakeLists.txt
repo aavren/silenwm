@@ -1,41 +1,17 @@
-# Panel application
-add_library(silenwm_panel_lib STATIC
-    panel.cpp
-    launcher_button.cpp
-    workspace_indicator.cpp
-    task_manager.cpp
-    system_tray.cpp
-    network_indicator.cpp
-    audio_indicator.cpp
-    battery_indicator.cpp
-    clock.cpp
-    notification_indicator.cpp
-    power_menu.cpp
-    ipc_client.cpp
-)
+add_library(silenwm_panel_model STATIC model.cpp dock_pins.cpp)
+target_link_libraries(silenwm_panel_model PUBLIC silenwm_shell)
+target_compile_options(silenwm_panel_model PRIVATE -Wall -Wextra)
 
-add_executable(silen-panel
-    main.cpp
-)
+add_executable(silen-panel main.cpp background.cpp panel.cpp dock.cpp status.cpp tray.cpp system_menus.cpp
+    "${PROJECT_SOURCE_DIR}/include/silenwm/panel/status.hpp"
+    "${PROJECT_SOURCE_DIR}/include/silenwm/panel/tray.hpp")
+set_target_properties(silen-panel PROPERTIES AUTOMOC ON RUNTIME_OUTPUT_DIRECTORY "${PROJECT_BINARY_DIR}")
+target_link_libraries(silen-panel PRIVATE silenwm_panel_model Qt6::DBus Qt6::Concurrent)
+target_compile_options(silen-panel PRIVATE -Wall -Wextra)
+install(TARGETS silen-panel RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
 
-target_link_libraries(silen-panel PRIVATE
-    silenwm_panel_lib
-    silenwm_ipc
-    silenwm_common
-    Qt6::Core
-    Qt6::Gui
-    Qt6::Widgets
-    Qt6::Svg
-    Qt6::WaylandClient
-)
-
-target_include_directories(silen-panel PRIVATE
-    ${CMAKE_CURRENT_SOURCE_DIR}/../include
-)
-
-target_compile_features(silen-panel PRIVATE cxx_std_23)
-
-# Enable Qt MOC
-set(CMAKE_AUTOMOC ON)
-set(CMAKE_AUTORCC ON)
-set(CMAKE_AUTOUIC ON)
+if(BUILD_TESTING)
+    add_executable(silenwm-panel-test "${PROJECT_SOURCE_DIR}/tests/panel.cpp")
+    target_link_libraries(silenwm-panel-test PRIVATE silenwm_panel_model)
+    add_test(NAME panel-model COMMAND silenwm-panel-test)
+endif()

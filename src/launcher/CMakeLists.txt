@@ -1,0 +1,5 @@
+add_executable(silen-launcher main.cpp)
+set_target_properties(silen-launcher PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${PROJECT_BINARY_DIR}")
+target_link_libraries(silen-launcher PRIVATE silenwm_shell PkgConfig::XKBCOMMON)
+target_compile_options(silen-launcher PRIVATE -Wall -Wextra)
+install(TARGETS silen-launcher RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})

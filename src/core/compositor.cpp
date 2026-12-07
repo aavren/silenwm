@@ -1,3 +1,6 @@
+#include "silenwm/common/settings.hpp"
+#include <sys/inotify.h>
+#include <spawn.h>
 #include "silenwm/core/compositor.hpp"
 #include "silenwm/core/ipc.hpp"
 #include "silenwm/core/tiling.hpp"
@@ -8,6 +11,10 @@
 #include <wayland-server-core.h>
 extern "C" {
 #include <wlr/backend.h>
+#include <wlr/backend/drm.h>
+#include <wlr/backend/wayland.h>
+#include <wlr/render/pixman.h>
+#include <wlr/render/gles2.h>
 #include <wlr/backend/libinput.h>
 #include <wlr/render/allocator.h>
 #include <wlr/render/wlr_renderer.h>
@@ -59,6 +66,8 @@ extern "C" {
 #include <ctime>
 #include <memory>
 #include <optional>
+#include <ranges>
+#include <tuple>
 #include <sstream>
 #include <string>
 #include <string_view>
@@ -82,8 +91,27 @@ struct View;
 struct Keyboard;
 struct LayerSurface;
 
+struct PointerDevice {
+    CompositorImpl* impl;
+    wlr_input_device* input;
+    libinput_device* handle;
+    wl_listener destroy{};
+};
+
+struct DisplayTrial {
+    Output* output;
+    wlr_output_mode* previous_mode;
+    int x, y;
+    bool automatic;
+    float scale;
+    wl_output_transform transform;
+    int64_t deadline;
+    MonitorConfig::MonitorRule next;
+};
+
 struct Workspace {
     int index = 0;
+    std::optional<float> master_ratio;
     std::vector<View*> views;
     View* focused = nullptr;
 };
@@ -168,6 +196,8 @@ struct LayerSurface {
     wlr_layer_surface_v1* surface = nullptr;
     wlr_scene_layer_surface_v1* scene = nullptr;
     Output* output = nullptr;
+    bool mapped = false;
+    std::optional<wlr_layer_surface_v1_state> layout_state;
     wl_listener commit{};
     wl_listener destroy{};
     wl_listener new_popup{};
@@ -196,6 +226,7 @@ enum class Action {
     MoveDown,
     MoveUp,
     MoveRight,
+    Resize,
     SwitchWorkspace,
     MoveToWorkspace,
     Settings,
@@ -315,9 +346,13 @@ struct CompositorImpl {
     std::vector<std::unique_ptr<Output>> outputs;
     std::vector<std::unique_ptr<View>> views;
     std::vector<std::unique_ptr<Keyboard>> keyboards;
+    std::vector<std::unique_ptr<PointerDevice>> pointers;
+    std::optional<DisplayTrial> display_trial;
+    wl_event_source* display_timer = nullptr;
     std::vector<std::unique_ptr<LayerSurface>> layer_surfaces;
     std::vector<std::unique_ptr<Popup>> popups;
     std::vector<Binding> bindings;
+    Json::Value active_settings;
 
     View* focused_view = nullptr;
     LayerSurface* focused_layer = nullptr;
@@ -349,30 +384,47 @@ struct CompositorImpl {
     uint32_t compositor_grab_button = 0;
 
     wl_event_source* animation_timer = nullptr;
+    wl_event_source* config_source = nullptr;
+    wl_event_source* config_timer = nullptr;
+    int config_watch = -1;
+    std::string config_filename;
+    int64_t recording_until = 0;
     wl_event_source* child_timer = nullptr;
+    wl_event_source* child_signal = nullptr;
     wl_event_source* interrupt_source = nullptr;
     wl_event_source* terminate_source = nullptr;
     sigset_t original_signal_mask{};
     std::vector<pid_t> children;
+    pid_t panel_pid = -1;
+    pid_t launcher_pid = -1;
+    bool managed_session = false;
 
     bool init();
     int run();
     void destroy();
     void terminate();
     bool reload_config();
+    bool open_launcher();
+    void apply_configuration(bool full, const Json::Value& changes = {});
+    void apply_pointer_config(PointerDevice& pointer);
+    bool try_display(const Json::Value& request, std::string& error);
+    bool finish_display(bool keep, std::string& error);
+    void watch_configuration();
     void notify_state();
     std::string state_json() const;
 
     Output* output_from_wlr(wlr_output* wlr_output);
     View* view_from_surface(wlr_surface* surface);
-    LayerSurface* layer_from_surface(wlr_surface* surface);
     wlr_surface* surface_at(double lx, double ly, double* sx, double* sy,
                             View** out_view, LayerSurface** out_layer);
     Output* focused_or_first_output();
     Workspace* workspace_for(View* view);
     Workspace* active_workspace(Output* output);
 
-    void arrange_output(Output* output);
+    void arrange_output(Output* output, bool force_retile = true);
+    wlr_scene_tree* layer_tree(zwlr_layer_shell_v1_layer layer) const;
+    bool exclusive_layer_focused() const;
+    void restore_layer_focus();
     void arrange_all();
     void retile(Output* output);
     void apply_geometry(View* view, const wlr_box& box, bool animate);
@@ -384,6 +436,7 @@ struct CompositorImpl {
     void focus_next(Output* output, int direction);
     View* directional_neighbor(Output* output, Direction direction, bool tiled_only);
     void move_focused(Output* output, Direction direction);
+    void resize_focused(Direction direction);
     void move_view_to_workspace(View* view, int index);
     void toggle_floating(View* view);
     void toggle_fullscreen(View* view);
@@ -393,7 +446,6 @@ struct CompositorImpl {
 
     void add_view_to_workspace(View* view, Output* output, int workspace);
     void remove_view_from_workspace(View* view);
-    void set_view_output(View* view, Output* output);
     void update_foreign_toplevel(View* view);
     void destroy_foreign_toplevel(View* view);
 
@@ -405,7 +457,7 @@ struct CompositorImpl {
     void enter_keyboard(wlr_surface* surface);
     void process_cursor_motion(uint32_t time_msec);
     void process_cursor_button(uint32_t time_msec, uint32_t button, uint32_t state);
-    bool spawn_command(const std::string& command);
+    pid_t spawn_command(const std::string& command, bool executable = false);
 
     void add_output(wlr_output* wlr_output);
     void add_input(wlr_input_device* device);
@@ -459,7 +511,7 @@ struct CompositorImpl {
     static void handle_popup_commit(wl_listener* listener, void* data);
     static void handle_popup_destroy(wl_listener* listener, void* data);
     static int handle_animation_timer(void* data);
-    static int reap_children(void* data);
+    static int reap_children(int, void* data);
 };
 
 static bool parse_binding(const std::string& spec, Binding* out) {
@@ -544,15 +596,6 @@ View* CompositorImpl::view_from_surface(wlr_surface* surface) {
         }
         if (view->kind == ViewKind::X11 && view->x11 && view->x11->surface == surface) {
             return view.get();
-        }
-    }
-    return nullptr;
-}
-
-LayerSurface* CompositorImpl::layer_from_surface(wlr_surface* surface) {
-    for (auto& layer : layer_surfaces) {
-        if (layer->surface && layer->surface->surface == surface) {
-            return layer.get();
         }
     }
     return nullptr;
@@ -654,8 +697,8 @@ void CompositorImpl::apply_geometry(View* view, const wlr_box& box, bool animate
     }
     update_border(view);
 
-    bool should_animate = animate && config().animations.enabled &&
-                          config().window_management.animate && view->mapped &&
+    bool should_animate = animate && (config().animations.enabled || config().window_management.animate) &&
+                          view->mapped &&
                           !view->fullscreen;
     if (should_animate) {
         view->animating = true;
@@ -671,33 +714,51 @@ void CompositorImpl::apply_geometry(View* view, const wlr_box& box, bool animate
     }
 }
 
-void CompositorImpl::arrange_output(Output* output) {
-    if (!output || !output->wlr_output) {
-        return;
+wlr_scene_tree* CompositorImpl::layer_tree(zwlr_layer_shell_v1_layer layer) const {
+    switch (layer) {
+    case ZWLR_LAYER_SHELL_V1_LAYER_BACKGROUND: return background_tree;
+    case ZWLR_LAYER_SHELL_V1_LAYER_BOTTOM: return bottom_tree;
+    case ZWLR_LAYER_SHELL_V1_LAYER_TOP: return top_tree;
+    case ZWLR_LAYER_SHELL_V1_LAYER_OVERLAY: return overlay_tree;
     }
+    return top_tree;
+}
+
+void CompositorImpl::arrange_output(Output* output, bool force_retile) {
+    if (!output || !output->wlr_output) return;
+
     wlr_box full{};
     wlr_output_layout_get_box(output_layout, output->wlr_output, &full);
     wlr_box usable = full;
 
-    static const std::array<enum zwlr_layer_shell_v1_layer, 4> layers = {
-        ZWLR_LAYER_SHELL_V1_LAYER_BACKGROUND,
-        ZWLR_LAYER_SHELL_V1_LAYER_BOTTOM,
-        ZWLR_LAYER_SHELL_V1_LAYER_TOP,
-        ZWLR_LAYER_SHELL_V1_LAYER_OVERLAY,
+    // Place mapped exclusive surfaces first. Initial configures can determine a
+    // surface's size, but a client without a buffer must not reserve space.
+    static constexpr std::array layers = {
+        ZWLR_LAYER_SHELL_V1_LAYER_OVERLAY, ZWLR_LAYER_SHELL_V1_LAYER_TOP,
+        ZWLR_LAYER_SHELL_V1_LAYER_BOTTOM, ZWLR_LAYER_SHELL_V1_LAYER_BACKGROUND,
     };
-    for (auto layer_kind : layers) {
-        for (auto& layer : layer_surfaces) {
-            if (!layer->surface || !layer->scene || layer->output != output) {
-                continue;
+    for (bool exclusive : {true, false}) {
+        for (auto kind : layers) {
+            for (const auto& layer : layer_surfaces) {
+                auto* surface = layer->surface;
+                if (layer->output != output || !surface->initialized ||
+                    surface->current.layer != kind) continue;
+                const bool reserves = surface->surface->mapped && surface->current.exclusive_zone > 0;
+                if (reserves != exclusive) continue;
+                auto* parent = layer_tree(kind);
+                if (layer->scene->tree->node.parent != parent) {
+                    wlr_scene_node_reparent(&layer->scene->tree->node, parent);
+                }
+                auto remaining = usable;
+                wlr_scene_layer_surface_v1_configure(layer->scene, &full, &remaining);
+                if (reserves) usable = remaining;
             }
-            if (layer->surface->pending.layer != layer_kind &&
-                layer->surface->current.layer != layer_kind) {
-                continue;
-            }
-            wlr_scene_layer_surface_v1_configure(layer->scene, &full, &usable);
         }
     }
 
+    usable.width = std::max(usable.width, 0);
+    usable.height = std::max(usable.height, 0);
+    const bool changed = !wlr_box_equal(&output->usable, &usable);
     output->usable = usable;
     if (output->background) {
         float color[4];
@@ -706,7 +767,7 @@ void CompositorImpl::arrange_output(Output* output) {
         wlr_scene_rect_set_size(output->background, full.width, full.height);
         wlr_scene_node_set_position(&output->background->node, full.x, full.y);
     }
-    retile(output);
+    if (changed || force_retile) retile(output);
 }
 
 void CompositorImpl::arrange_all() {
@@ -734,7 +795,7 @@ void CompositorImpl::retile(Output* output) {
     const int count = static_cast<int>(tiled.size());
     for (int i = 0; i < count; ++i) {
         const auto slot = tile_box({x, y, width, height}, i, count, layout.mode,
-                                   layout.master_ratio, layout.outer_gap, layout.inner_gap);
+                                   workspace->master_ratio.value_or(layout.master_ratio), layout.outer_gap, layout.inner_gap);
         const int border = fitted_border(slot, config().appearance.border_width);
         View* view = tiled[static_cast<size_t>(i)];
         view->tiled_border = border;
@@ -813,15 +874,6 @@ void CompositorImpl::remove_view_from_workspace(View* view) {
     }
 }
 
-void CompositorImpl::set_view_output(View* view, Output* output) {
-    if (!view || !output || view->output == output) {
-        return;
-    }
-    remove_view_from_workspace(view);
-    add_view_to_workspace(view, output, output->active_workspace);
-    update_foreign_toplevel(view);
-}
-
 void CompositorImpl::focus_view(View* view, bool raise) {
     if (!view || !view->mapped) {
         return;
@@ -855,12 +907,10 @@ void CompositorImpl::focus_view(View* view, bool raise) {
     if (raise) {
         wlr_scene_node_raise_to_top(&view->group->node);
     }
-    focused_layer = nullptr;
-
-    if (view->xdg) {
-        enter_keyboard(view->xdg->base->surface);
-    } else if (view->x11) {
-        enter_keyboard(view->x11->surface);
+    if (!exclusive_layer_focused()) {
+        focused_layer = nullptr;
+        if (view->xdg) enter_keyboard(view->xdg->base->surface);
+        else if (view->x11) enter_keyboard(view->x11->surface);
     }
     if (idle_notifier) {
         wlr_idle_notifier_v1_notify_activity(idle_notifier, seat);
@@ -904,8 +954,8 @@ void CompositorImpl::focus_workspace(Output* output, int index) {
             wlr_foreign_toplevel_handle_v1_set_activated(focused_view->foreign, false);
         }
         focused_view = nullptr;
-        focused_layer = nullptr;
-        if (seat) {
+        if (!exclusive_layer_focused()) {
+            focused_layer = nullptr;
             wlr_seat_keyboard_clear_focus(seat);
         }
     }
@@ -974,6 +1024,35 @@ void CompositorImpl::move_focused(Output* output, Direction direction) {
     notify_state();
 }
 
+void CompositorImpl::resize_focused(Direction direction) {
+    auto* view = focused_view;
+    if (!view || !view->output || view->fullscreen || !view->mapped) return;
+    const bool horizontal = direction == Direction::Left || direction == Direction::Right;
+    const bool increase = direction == Direction::Right || direction == Direction::Down;
+    if (view->floating) {
+        auto box = view->target;
+        auto& length = horizontal ? box.width : box.height;
+        length = std::clamp(length + (increase ? 24 : -24), kMinWindowSize, 16384);
+        apply_geometry(view, box, false);
+    } else {
+        const auto& layout = config().layout;
+        if ((layout.mode != "tiling" && layout.mode != "vertical") ||
+            horizontal != (layout.mode == "tiling")) return;
+        auto* workspace = workspace_for(view);
+        if (!workspace) return;
+        auto tiled = std::views::filter(workspace->views, [](const auto* window) {
+            return window->mapped && !window->floating && !window->fullscreen;
+        });
+        auto first = tiled.begin();
+        if (first == tiled.end() || std::ranges::distance(tiled) < 2) return;
+        const bool grow_master = (*first == view) == increase;
+        workspace->master_ratio = std::clamp(workspace->master_ratio.value_or(layout.master_ratio) +
+            (grow_master ? 0.04f : -0.04f), .1f, .9f);
+        retile(view->output);
+    }
+    notify_state();
+}
+
 void CompositorImpl::move_view_to_workspace(View* view, int index) {
     if (!view || !view->output) {
         return;
@@ -993,7 +1072,7 @@ void CompositorImpl::move_view_to_workspace(View* view, int index) {
         if (view->foreign) {
             wlr_foreign_toplevel_handle_v1_set_activated(view->foreign, false);
         }
-        wlr_seat_keyboard_clear_focus(seat);
+        if (!exclusive_layer_focused()) wlr_seat_keyboard_clear_focus(seat);
     }
     remove_view_from_workspace(view);
     add_view_to_workspace(view, output, index);
@@ -1173,6 +1252,7 @@ void CompositorImpl::notify_state() {
 
 bool CompositorImpl::init() {
     wlr_log_init(WLR_INFO, nullptr);
+    active_settings = settings_values(config());
 
     display = wl_display_create();
     if (!display) {
@@ -1191,8 +1271,20 @@ bool CompositorImpl::init() {
     };
     interrupt_source = wl_event_loop_add_signal(loop, SIGINT, on_signal, this);
     terminate_source = wl_event_loop_add_signal(loop, SIGTERM, on_signal, this);
-    child_timer = wl_event_loop_add_timer(loop, reap_children, this);
-    if (!interrupt_source || !terminate_source || !child_timer) {
+    child_timer = wl_event_loop_add_timer(loop, [](void* data) {
+        auto* self = static_cast<CompositorImpl*>(data);
+        self->panel_pid = self->spawn_command("silen-panel", true);
+        if (self->panel_pid < 0) wl_event_source_timer_update(self->child_timer, 2000);
+        return 0;
+    }, this);
+    child_signal = wl_event_loop_add_signal(loop, SIGCHLD, reap_children, this);
+    display_timer = wl_event_loop_add_timer(loop, [](void* data) {
+        std::string message;
+        auto* self = static_cast<CompositorImpl*>(data);
+        if (!self->finish_display(false, message)) log_warn("Display rollback: {}", message);
+        return 0;
+    }, this);
+    if (!interrupt_source || !terminate_source || !child_timer || !child_signal || !display_timer) {
         log_error("Failed to register session event sources");
         return false;
     }
@@ -1247,8 +1339,8 @@ bool CompositorImpl::init() {
     bottom_tree = wlr_scene_tree_create(&scene->tree);
     window_tree = wlr_scene_tree_create(&scene->tree);
     top_tree = wlr_scene_tree_create(&scene->tree);
-    overlay_tree = wlr_scene_tree_create(&scene->tree);
     fullscreen_tree = wlr_scene_tree_create(&scene->tree);
+    overlay_tree = wlr_scene_tree_create(&scene->tree);
     if (!scene_layout || !background_tree || !bottom_tree || !window_tree ||
         !top_tree || !overlay_tree || !fullscreen_tree) {
         log_error("Failed to create scene layers");
@@ -1366,6 +1458,19 @@ bool CompositorImpl::init() {
     if (xwayland) {
         log_info("XWayland display: {}", xwayland->display_name);
     }
+    managed_session = getenv("SILENWM_MANAGED_SESSION") != nullptr;
+    if (managed_session) {
+        if (ipc->socket_path().empty()) return false;
+        panel_pid = spawn_command("silen-panel", true);
+        if (panel_pid < 0) wl_event_source_timer_update(child_timer, 2000);
+        spawn_command("silen-autostart", true);
+    } else {
+        for (const auto& command : config().startup.applications) {
+            if (std::ranges::find(config().startup.disabled, command) == config().startup.disabled.end())
+                spawn_command(command);
+        }
+    }
+    watch_configuration();
     notify_state();
     return true;
 }
@@ -1379,13 +1484,17 @@ int CompositorImpl::run() {
 }
 
 void CompositorImpl::destroy() {
+    if (managed_session) {
+        for (auto pid : children) kill(-pid, SIGTERM);
+    }
     ipc.reset();
-    for (auto* source : {animation_timer, child_timer, interrupt_source, terminate_source}) {
+    for (auto* source : {animation_timer, child_timer, child_signal, interrupt_source, terminate_source, config_source, config_timer, display_timer}) {
         if (source) {
             wl_event_source_remove(source);
         }
     }
     animation_timer = nullptr;
+    if (config_watch >= 0) close(config_watch);
 
     // Destruction emits signals that still reference our view and input objects.
     if (xwayland) {
@@ -1466,6 +1575,10 @@ void CompositorImpl::rebuild_bindings() {
     add(keys.move_right, Action::MoveRight, 0);
     add(keys.move_up, Action::MoveUp, 0);
     add(keys.move_down, Action::MoveDown, 0);
+    add(keys.resize_left, Action::Resize, static_cast<int>(Direction::Left));
+    add(keys.resize_right, Action::Resize, static_cast<int>(Direction::Right));
+    add(keys.resize_up, Action::Resize, static_cast<int>(Direction::Up));
+    add(keys.resize_down, Action::Resize, static_cast<int>(Direction::Down));
     add(keys.open_settings, Action::Settings, 0);
     add(keys.reload_config, Action::ReloadConfig, 0);
     add(keys.lock_screen, Action::LockScreen, 0);
@@ -1484,6 +1597,14 @@ void CompositorImpl::rebuild_bindings() {
     for (int i = 0; i < 9; ++i) {
         add(*switches[i], Action::SwitchWorkspace, i + 1);
         add(*moves[i], Action::MoveToWorkspace, i + 1);
+    }
+    for (const auto& [spec, command] : keys.custom) {
+        Binding binding{};
+        if (!command.empty() && parse_binding(spec, &binding)) {
+            binding.action = Action::Spawn;
+            binding.command = command;
+            bindings.push_back(std::move(binding));
+        }
     }
 }
 
@@ -1508,7 +1629,7 @@ void CompositorImpl::execute_action(const Binding& binding) {
         spawn_command(config().keybindings.terminal_command);
         break;
     case Action::Launcher:
-        spawn_command(config().keybindings.launcher_command);
+        open_launcher();
         break;
     case Action::CloseWindow:
         close_view(view);
@@ -1545,6 +1666,9 @@ void CompositorImpl::execute_action(const Binding& binding) {
     case Action::MoveDown:
         move_focused(output, Direction::Down);
         break;
+    case Action::Resize:
+        resize_focused(static_cast<Direction>(binding.arg));
+        break;
     case Action::SwitchWorkspace:
         focus_workspace(output, binding.arg - 1);
         break;
@@ -1568,17 +1692,201 @@ void CompositorImpl::execute_action(const Binding& binding) {
     }
 }
 
-bool CompositorImpl::reload_config() {
-    if (!config_manager.reload()) {
+void CompositorImpl::watch_configuration() {
+    std::error_code error;
+    const auto config_path = std::filesystem::weakly_canonical(config().config_path, error);
+    if (error || config_path.empty()) return;
+    config_filename = config_path.filename().string();
+    config_watch = inotify_init1(IN_NONBLOCK | IN_CLOEXEC);
+    if (config_watch < 0 ||
+        inotify_add_watch(config_watch, config_path.parent_path().c_str(), IN_CLOSE_WRITE | IN_MOVED_TO | IN_CREATE) < 0)
+        return;
+    auto* loop = wl_display_get_event_loop(display);
+    config_timer = wl_event_loop_add_timer(loop, [](void* data) {
+        static_cast<CompositorImpl*>(data)->reload_config();
+        return 0;
+    }, this);
+    config_source = wl_event_loop_add_fd(loop, config_watch, WL_EVENT_READABLE, [](int fd, uint32_t, void* data) {
+        auto* self = static_cast<CompositorImpl*>(data);
+        alignas(inotify_event) char buffer[8192];
+        const auto count = read(fd, buffer, sizeof(buffer));
+        for (ssize_t offset = 0; offset < count;) {
+            const auto* event = reinterpret_cast<const inotify_event*>(buffer + offset);
+            if (self->config_timer && (event->mask & IN_Q_OVERFLOW ||
+                (event->len && self->config_filename == event->name))) {
+                wl_event_source_timer_update(self->config_timer, 120);
+            }
+            offset += sizeof(*event) + event->len;
+        }
+        return 0;
+    }, this);
+}
+
+void CompositorImpl::apply_configuration(bool full, const Json::Value& changes) {
+    active_settings = settings_values(config());
+    if (full || (changes.isMember("layout") && changes["layout"].isMember("master_ratio")))
+        for (auto& output : outputs)
+            for (auto& workspace : output->workspaces) workspace->master_ratio.reset();
+    if (full || changes.isMember("keybindings")) rebuild_bindings();
+    if (full) {
+        for (auto& keyboard : keyboards) apply_keyboard_config(keyboard.get());
+    }
+    if (full || changes.isMember("mouse")) {
+        for (auto& pointer : pointers) apply_pointer_config(*pointer);
+    }
+    if (full || changes.isMember("workspaces")) {
+        const auto count = static_cast<size_t>(config().workspaces.count);
+        for (auto& output : outputs) {
+            const auto previous = output->workspaces.size();
+            if (previous == count) continue;
+            if (previous > count) {
+                auto& destination = *output->workspaces[count - 1];
+                for (auto index = count; index < previous; ++index) {
+                    for (auto* view : output->workspaces[index]->views) {
+                        view->workspace = destination.index;
+                        destination.views.push_back(view);
+                        if (focused_view == view) destination.focused = view;
+                    }
+                }
+                output->workspaces.resize(count);
+                output->active_workspace = std::min(output->active_workspace, static_cast<int>(count) - 1);
+            } else {
+                for (auto index = previous; index < count; ++index) {
+                    auto workspace = std::make_unique<Workspace>();
+                    workspace->index = static_cast<int>(index);
+                    output->workspaces.push_back(std::move(workspace));
+                }
+            }
+            update_visibility(output.get());
+        }
+    }
+    if (full || changes.isMember("appearance") || changes.isMember("layout") ||
+        changes.isMember("workspaces") || changes.isMember("animations")) arrange_all();
+    notify_state();
+}
+
+bool CompositorImpl::try_display(const Json::Value& request, std::string& error) {
+    if (display_trial) {
+        error = "Confirm or revert the current display trial first";
         return false;
     }
-    rebuild_bindings();
-    for (auto& keyboard : keyboards) {
-        apply_keyboard_config(keyboard.get());
+    const auto& scale = request["scale"];
+    const auto& x = request["x"];
+    const auto& y = request["y"];
+    const auto& transform = request["transform"];
+    if (!request["output"].isString() || !scale.isNumeric() || !std::isfinite(scale.asDouble()) ||
+        scale.asDouble() < 0.5 || scale.asDouble() > 4 || !x.isInt() || !y.isInt() ||
+        x.asInt() < -32768 || x.asInt() > 32767 || y.asInt() < -32768 || y.asInt() > 32767 ||
+        !transform.isInt() || transform.asInt() < 0 || transform.asInt() > 7) {
+        error = "Invalid display configuration";
+        return false;
     }
+    const auto found = std::ranges::find_if(outputs, [&](const auto& candidate) {
+        return candidate->name == request["output"].asString();
+    });
+    if (found == outputs.end()) {
+        error = "The output is no longer connected";
+        return false;
+    }
+    auto* output = found->get();
+    auto* native = output->wlr_output;
+    auto* layout = wlr_output_layout_get(output_layout, native);
+    if (!layout) return false;
+    auto* selected = native->current_mode;
+    if (request.isMember("mode")) {
+        const auto& mode = request["mode"];
+        if (!mode.isObject() || !mode["width"].isInt() || !mode["height"].isInt() ||
+            !mode["refresh_mhz"].isInt()) {
+            error = "Invalid display mode";
+            return false;
+        }
+        selected = nullptr;
+        wlr_output_mode* candidate;
+        wl_list_for_each(candidate, &native->modes, link) {
+            if (candidate->width == mode["width"].asInt() && candidate->height == mode["height"].asInt() &&
+                candidate->refresh == mode["refresh_mhz"].asInt()) {
+                selected = candidate;
+                break;
+            }
+        }
+        if (!selected || !native->current_mode) {
+            error = "The display mode cannot be tested and restored on this output";
+            return false;
+        }
+    }
+
+    auto& trial = display_trial.emplace(DisplayTrial{output, native->current_mode, layout->x,
+        layout->y, layout->auto_configured, native->scale, native->transform, now_ms() + 15000, {}});
+    auto& next = trial.next;
+    next.name = output->name;
+    next.scale = scale.asFloat();
+    next.x = x.asInt();
+    next.y = y.asInt();
+    next.transform = transform.asInt();
+    if (selected) {
+        next.width = selected->width;
+        next.height = selected->height;
+        next.refresh_rate = selected->refresh;
+    }
+    wlr_output_state state;
+    wlr_output_state_init(&state);
+    if (selected != native->current_mode) wlr_output_state_set_mode(&state, selected);
+    wlr_output_state_set_scale(&state, next.scale);
+    wlr_output_state_set_transform(&state, static_cast<wl_output_transform>(next.transform));
+    const bool success = wlr_output_test_state(native, &state) && wlr_output_commit_state(native, &state);
+    wlr_output_state_finish(&state);
+    if (!success) {
+        display_trial.reset();
+        error = "The output rejected the requested configuration";
+        return false;
+    }
+    wlr_output_layout_add(output_layout, native, next.x, next.y);
+    wlr_cursor_warp_closest(cursor, nullptr, cursor->x, cursor->y);
+    wl_event_source_timer_update(display_timer, 15000);
     arrange_all();
-    log_info("Configuration reloaded");
     notify_state();
+    return true;
+}
+
+bool CompositorImpl::finish_display(bool keep, std::string& error) {
+    if (!display_trial) {
+        error = "There is no active display trial";
+        return false;
+    }
+    auto trial = std::move(*display_trial);
+    display_trial.reset();
+    wl_event_source_timer_update(display_timer, 0);
+    if (keep && now_ms() >= trial.deadline) {
+        error = "The display confirmation expired";
+        keep = false;
+    }
+    bool saved = false;
+    if (keep) saved = save_monitor_rule(config_manager, trial.next, error);
+    if (saved) active_settings = settings_values(config());
+    if (!saved) {
+        auto* native = trial.output->wlr_output;
+        wlr_output_state state;
+        wlr_output_state_init(&state);
+        if (trial.previous_mode && trial.previous_mode != native->current_mode)
+            wlr_output_state_set_mode(&state, trial.previous_mode);
+        wlr_output_state_set_scale(&state, trial.scale);
+        wlr_output_state_set_transform(&state, trial.transform);
+        const bool restored = wlr_output_commit_state(native, &state);
+        wlr_output_state_finish(&state);
+        if (trial.automatic) wlr_output_layout_add_auto(output_layout, native);
+        else wlr_output_layout_add(output_layout, native, trial.x, trial.y);
+        wlr_cursor_warp_closest(cursor, nullptr, cursor->x, cursor->y);
+        if (!restored) error = "The output rejected the automatic rollback";
+        arrange_all();
+    }
+    notify_state();
+    return error.empty();
+}
+
+bool CompositorImpl::reload_config() {
+    const auto before = ConfigManager::serialize(config());
+    if (!config_manager.reload()) return false;
+    if (before != ConfigManager::serialize(config())) apply_configuration(true);
     return true;
 }
 
@@ -1647,7 +1955,9 @@ void CompositorImpl::process_key(Keyboard& keyboard, const wlr_keyboard_key_even
         }
         return;
     }
-    if (event.state == WL_KEYBOARD_KEY_STATE_PRESSED && device->xkb_state && device->keymap) {
+    const bool recording = now_ms() < recording_until && !focused_layer && focused_view &&
+        focused_view->app_id == "silen-settings";
+    if (!recording && event.state == WL_KEYBOARD_KEY_STATE_PRESSED && device->xkb_state && device->keymap) {
         constexpr uint32_t allowed_mods = WLR_MODIFIER_LOGO | WLR_MODIFIER_SHIFT |
                                           WLR_MODIFIER_CTRL | WLR_MODIFIER_ALT;
         const uint32_t mods = wlr_keyboard_get_modifiers(device) & allowed_mods;
@@ -1711,7 +2021,8 @@ void CompositorImpl::process_cursor_motion(uint32_t time) {
     View* view = nullptr;
     wlr_surface* surface = surface_at(cursor->x, cursor->y, &sx, &sy, &view, nullptr);
 
-    if (view && config().window_management.focus_follows_mouse && view->mapped &&
+    if (view && !exclusive_layer_focused() &&
+        config().window_management.focus_follows_mouse && view->mapped &&
         !view->override_redirect && view != focused_view && view->output &&
         view->workspace == view->output->active_workspace) {
         focus_view(view, true);
@@ -1733,8 +2044,24 @@ void CompositorImpl::process_cursor_button(uint32_t time, uint32_t button, uint3
         double sx = 0;
         double sy = 0;
         View* view = nullptr;
-        surface_at(cursor->x, cursor->y, &sx, &sy, &view, nullptr);
-        if (view && !view->override_redirect) {
+        LayerSurface* layer = nullptr;
+        surface_at(cursor->x, cursor->y, &sx, &sy, &view, &layer);
+        if (focused_layer && focused_layer != layer) {
+            const std::string_view role(focused_layer->surface->namespace_);
+            if (role == "silen-menu" || role == "silen-launcher") {
+                wlr_layer_surface_v1_destroy(focused_layer->surface);
+                view = nullptr;
+                layer = nullptr;
+                surface_at(cursor->x, cursor->y, &sx, &sy, &view, &layer);
+            }
+        }
+        if (layer && !exclusive_layer_focused() &&
+            layer->surface->current.keyboard_interactive ==
+                ZWLR_LAYER_SURFACE_V1_KEYBOARD_INTERACTIVITY_ON_DEMAND) {
+            focused_layer = layer;
+            enter_keyboard(layer->surface->surface);
+        }
+        if (view && !view->override_redirect && !exclusive_layer_focused()) {
             focus_view(view, true);
             auto* keyboard = wlr_seat_get_keyboard(seat);
             const uint32_t mods = keyboard ? wlr_keyboard_get_modifiers(keyboard) : 0;
@@ -1770,48 +2097,91 @@ void CompositorImpl::process_cursor_button(uint32_t time, uint32_t button, uint3
     }
 }
 
-bool CompositorImpl::spawn_command(const std::string& command) {
-    if (command.empty()) {
-        return false;
+bool CompositorImpl::open_launcher() {
+    const auto launchers = std::ranges::find_if(layer_surfaces, [](const auto& layer) {
+        return std::string_view(layer->surface->namespace_) == "silen-launcher";
+    });
+    if (launchers != layer_surfaces.end()) {
+        wlr_layer_surface_v1_destroy((*launchers)->surface);
+        return true;
     }
-    log_info("Spawning: {}", command);
-    pid_t pid = fork();
-    if (pid < 0) {
-        log_error("fork() failed while spawning '{}'", command);
-        return false;
-    }
-    if (pid == 0) {
-        sigprocmask(SIG_SETMASK, &original_signal_mask, nullptr);
-        setenv("WAYLAND_DISPLAY", socket_name.c_str(), 1);
-        unsetenv("WAYLAND_SOCKET");
-        unsetenv("DISPLAY");
-        if (xwayland && xwayland->server) {
-            setenv("DISPLAY", xwayland->display_name, 1);
-        }
-        unsetenv("SILENWM_SOCKET");
-        if (ipc && !ipc->socket_path().empty()) {
-            setenv("SILENWM_SOCKET", ipc->socket_path().c_str(), 1);
-        }
-        setsid();
-        execl("/bin/sh", "sh", "-c", command.c_str(), nullptr);
-        _exit(127);
-    }
-    children.push_back(pid);
-    if (children.size() == 1) {
-        wl_event_source_timer_update(child_timer, 250);
-    }
-    return true;
+    if (launcher_pid > 0) return true;
+    const auto& command = config().keybindings.launcher_command;
+    launcher_pid = spawn_command(command, command == "silen-launcher");
+    return launcher_pid > 0;
 }
 
-int CompositorImpl::reap_children(void* data) {
-    auto* impl = static_cast<CompositorImpl*>(data);
-    std::erase_if(impl->children, [](pid_t pid) {
-        const auto result = waitpid(pid, nullptr, WNOHANG);
-        return result == pid || (result < 0 && errno == ECHILD);
-    });
-    if (!impl->children.empty()) {
-        wl_event_source_timer_update(impl->child_timer, 250);
+pid_t CompositorImpl::spawn_command(const std::string& command, bool executable) {
+    if (command.empty()) {
+        return -1;
     }
+    const char* nested = getenv("SILENWM_NESTED");
+    const bool system_session = (!nested || std::string_view(nested) != "1") &&
+        std::ranges::any_of(outputs, [](const auto& output) {
+            return output->wlr_output && wlr_backend_is_drm(output->wlr_output->backend);
+        });
+    const auto path = config().config_path.string();
+    const auto socket = ipc ? ipc->socket_path() : std::string{};
+    std::map<std::string, std::string> overrides{
+        {"WAYLAND_DISPLAY", socket_name}, {"WAYLAND_SOCKET", {}},
+        {"DISPLAY", xwayland && xwayland->server ? xwayland->display_name : ""},
+        {"XDG_CURRENT_DESKTOP", "SilenWM"}, {"XDG_SESSION_DESKTOP", "SilenWM"},
+        {"XDG_SESSION_TYPE", "wayland"}, {"SILENWM_NESTED", system_session ? "0" : "1"},
+        {"SILENWM_CONFIG", path}, {"SILENWM_SOCKET", socket}
+    };
+    if (managed_session) overrides["QT_QPA_PLATFORM"] = "wayland";
+    if (executable && command == "silen-autostart") {
+        Json::StreamWriterBuilder writer;
+        writer["indentation"] = "";
+        overrides["SILENWM_STARTUP"] = Json::writeString(writer, active_settings["startup"]);
+    }
+    std::vector<std::string> entries;
+    for (auto** item = environ; *item; ++item) {
+        const std::string_view entry(*item);
+        if (!overrides.contains(std::string(entry.substr(0, entry.find('='))))) entries.emplace_back(entry);
+    }
+    for (const auto& [key, value] : overrides) {
+        if (!value.empty()) entries.push_back(key + '=' + value);
+    }
+    std::vector<char*> environment;
+    for (auto& entry : entries) environment.push_back(entry.data());
+    environment.push_back(nullptr);
+
+    char shell[] = "sh";
+    char option[] = "-c";
+    char* direct[] = {const_cast<char*>(command.c_str()), nullptr};
+    char* wrapped[] = {shell, option, const_cast<char*>(command.c_str()), nullptr};
+    posix_spawnattr_t attributes;
+    int result = posix_spawnattr_init(&attributes);
+    if (result != 0) return -1;
+    pid_t pid = -1;
+    result = posix_spawnattr_setsigmask(&attributes, &original_signal_mask);
+    if (result == 0) result = posix_spawnattr_setflags(&attributes, POSIX_SPAWN_SETSID | POSIX_SPAWN_SETSIGMASK);
+    if (result == 0) {
+        result = executable ? posix_spawnp(&pid, command.c_str(), nullptr, &attributes, direct, environment.data()) :
+            posix_spawn(&pid, "/bin/sh", nullptr, &attributes, wrapped, environment.data());
+    }
+    posix_spawnattr_destroy(&attributes);
+    if (result != 0) {
+        log_error("Could not start child: {}", strerror(result));
+        return -1;
+    }
+    children.push_back(pid);
+    return pid;
+}
+
+int CompositorImpl::reap_children(int, void* data) {
+    auto* impl = static_cast<CompositorImpl*>(data);
+    std::erase_if(impl->children, [impl](pid_t pid) {
+        const auto result = waitpid(pid, nullptr, WNOHANG);
+        if (result != pid && !(result < 0 && errno == ECHILD)) return false;
+        if (pid == impl->launcher_pid) impl->launcher_pid = -1;
+        if (pid == impl->panel_pid) {
+            impl->panel_pid = -1;
+            wl_event_source_timer_update(impl->child_timer, 2000);
+        }
+        return true;
+    });
     return 0;
 }
 
@@ -1853,8 +2223,16 @@ void CompositorImpl::add_output(wlr_output* wlr_output) {
         }
         wlr_output_state_set_transform(&state, static_cast<wl_output_transform>(rule->transform));
         if (rule->width > 0 && rule->height > 0) {
-            wlr_output_state_set_custom_mode(&state, rule->width, rule->height,
-                                             static_cast<int32_t>(rule->refresh_rate * 1000.0f));
+            wlr_output_mode* mode;
+            wl_list_for_each(mode, &wlr_output->modes, link) {
+                if (mode->width == rule->width && mode->height == rule->height &&
+                    (!rule->refresh_rate || mode->refresh == rule->refresh_rate)) {
+                    wlr_output_state_set_mode(&state, mode);
+                    break;
+                }
+            }
+            if (!(state.committed & WLR_OUTPUT_STATE_MODE))
+                wlr_output_state_set_custom_mode(&state, rule->width, rule->height, rule->refresh_rate);
         }
     }
     if (!(state.committed & WLR_OUTPUT_STATE_MODE)) {
@@ -1862,7 +2240,15 @@ void CompositorImpl::add_output(wlr_output* wlr_output) {
             wlr_output_state_set_mode(&state, preferred);
         }
     }
-    const bool configured = wlr_output_commit_state(wlr_output, &state);
+    bool configured = wlr_output_commit_state(wlr_output, &state);
+    if (!configured && rule) {
+        wlr_output_state_finish(&state);
+        wlr_output_state_init(&state);
+        wlr_output_state_set_enabled(&state, true);
+        if (auto* preferred = wlr_output_preferred_mode(wlr_output)) wlr_output_state_set_mode(&state, preferred);
+        configured = wlr_output_commit_state(wlr_output, &state);
+        log_warn("Monitor rule rejected for {}; tried the backend defaults", wlr_output->name);
+    }
     wlr_output_state_finish(&state);
     if (!configured) {
         log_warn("Failed to configure output {}", wlr_output->name);
@@ -1873,7 +2259,7 @@ void CompositorImpl::add_output(wlr_output* wlr_output) {
     output->impl = this;
     output->wlr_output = wlr_output;
     output->name = wlr_output->name;
-    output->active_workspace = 0;
+    output->active_workspace = config().workspaces.default_workspace - 1;
     output->scene_output = wlr_scene_output_create(scene, wlr_output);
     if (rule) {
         output->layout_output = wlr_output_layout_add(output_layout, wlr_output,
@@ -1890,9 +2276,11 @@ void CompositorImpl::add_output(wlr_output* wlr_output) {
     wlr_output_layout_get_box(output_layout, wlr_output, &full);
     float background[4];
     color_array(config().appearance.background, background);
-    output->background = wlr_scene_rect_create(background_tree, full.width, full.height,
-                                               background);
-    wlr_scene_node_set_position(&output->background->node, full.x, full.y);
+    output->background = wlr_scene_rect_create(background_tree, full.width, full.height, background);
+    if (output->background) {
+        wlr_scene_node_set_position(&output->background->node, full.x, full.y);
+        wlr_scene_node_lower_to_bottom(&output->background->node);
+    }
 
     const int workspace_count = std::max(config().workspaces.count, 1);
     for (int i = 0; i < workspace_count; ++i) {
@@ -1910,12 +2298,16 @@ void CompositorImpl::add_output(wlr_output* wlr_output) {
 
     Output* raw = output.get();
     outputs.push_back(std::move(output));
-    if (!focused_output) {
-        focused_output = raw;
+    if (!focused_output) focused_output = raw;
+    for (auto& view : views) {
+        if (view->mapped && !view->output) {
+            add_view_to_workspace(view.get(), raw, raw->active_workspace);
+            update_foreign_toplevel(view.get());
+        }
     }
     update_visibility(raw);
-    arrange_output(raw);
-    focus_workspace(raw, 0);
+    arrange_all();
+    if (!focused_view && focused_output == raw) focus_next(raw, 1);
     log_info("Output added: {} ({}x{})", raw->name, full.width, full.height);
     notify_state();
 }
@@ -1925,6 +2317,10 @@ void CompositorImpl::handle_output_destroy(wl_listener* listener, void* data) {
     CompositorImpl* impl = output->impl;
     wlr_output* wlr_out = static_cast<wlr_output*>(data);
     log_info("Output removed: {}", output->name);
+    if (impl->display_trial && impl->display_trial->output == output) {
+        impl->display_trial.reset();
+        wl_event_source_timer_update(impl->display_timer, 0);
+    }
 
     while (true) {
         auto layer = std::find_if(impl->layer_surfaces.begin(), impl->layer_surfaces.end(),
@@ -1947,8 +2343,15 @@ void CompositorImpl::handle_output_destroy(wl_listener* listener, void* data) {
         if (view->output == output) {
             view->output = nullptr;
             if (fallback && view->mapped) {
-                impl->add_view_to_workspace(view.get(), fallback,
-                                            fallback->active_workspace);
+                impl->add_view_to_workspace(view.get(), fallback, fallback->active_workspace);
+                if (view->floating && !view->fullscreen && view->group) {
+                    auto box = view->target;
+                    box.x = fallback->usable.x + std::clamp(box.x - output->usable.x, 0,
+                        std::max(0, fallback->usable.width - box.width));
+                    box.y = fallback->usable.y + std::clamp(box.y - output->usable.y, 0,
+                        std::max(0, fallback->usable.height - box.height));
+                    impl->apply_geometry(view.get(), box, false);
+                }
                 impl->update_foreign_toplevel(view.get());
             } else if (view->group) {
                 wlr_scene_node_set_enabled(&view->group->node, false);
@@ -1981,6 +2384,7 @@ void CompositorImpl::handle_output_destroy(wl_listener* listener, void* data) {
                        }),
         impl->outputs.end());
     impl->arrange_all();
+    if (!impl->focused_view && fallback) impl->focus_next(fallback, 1);
     impl->notify_state();
 }
 
@@ -2043,16 +2447,19 @@ void CompositorImpl::add_input(wlr_input_device* device) {
     case WLR_INPUT_DEVICE_POINTER: {
         wlr_cursor_attach_input_device(cursor, device);
         if (wlr_input_device_is_libinput(device)) {
-            auto* libinput = wlr_libinput_get_device_handle(device);
-            if (libinput) {
-                libinput_device_config_tap_set_enabled(
-                    libinput, config().input.mouse.tap_to_click
-                                  ? LIBINPUT_CONFIG_TAP_ENABLED
-                                  : LIBINPUT_CONFIG_TAP_DISABLED);
-                libinput_device_config_accel_set_speed(libinput,
-                                                       config().input.mouse.sensitivity);
-                libinput_device_config_scroll_set_natural_scroll_enabled(
-                    libinput, config().input.mouse.natural_scrolling ? 1 : 0);
+            if (auto* handle = wlr_libinput_get_device_handle(device)) {
+                auto pointer = std::make_unique<PointerDevice>(this, device, handle);
+                pointer->destroy.notify = [](wl_listener* listener, void*) {
+                    PointerDevice* pointer = wl_container_of(listener, pointer, destroy);
+                    auto* impl = pointer->impl;
+                    wl_list_remove(&pointer->destroy.link);
+                    std::erase_if(impl->pointers, [pointer](const auto& device) { return device.get() == pointer; });
+                    impl->notify_state();
+                };
+                wl_signal_add(&device->events.destroy, &pointer->destroy);
+                apply_pointer_config(*pointer);
+                pointers.push_back(std::move(pointer));
+                notify_state();
             }
         }
         break;
@@ -2066,6 +2473,31 @@ void CompositorImpl::add_input(wlr_input_device* device) {
         caps |= WL_SEAT_CAPABILITY_KEYBOARD;
     }
     wlr_seat_set_capabilities(seat, caps);
+}
+
+void CompositorImpl::apply_pointer_config(PointerDevice& pointer) {
+    auto* handle = pointer.handle;
+    const auto& mouse = config().input.mouse;
+    if (libinput_device_config_tap_get_finger_count(handle) > 0) {
+        libinput_device_config_tap_set_enabled(handle, mouse.tap_to_click
+            ? LIBINPUT_CONFIG_TAP_ENABLED : LIBINPUT_CONFIG_TAP_DISABLED);
+        if (libinput_device_config_send_events_get_modes(handle) & LIBINPUT_CONFIG_SEND_EVENTS_DISABLED)
+            libinput_device_config_send_events_set_mode(handle, mouse.touchpad_enabled
+                ? LIBINPUT_CONFIG_SEND_EVENTS_ENABLED : LIBINPUT_CONFIG_SEND_EVENTS_DISABLED);
+    }
+    if (libinput_device_config_accel_is_available(handle)) {
+        const auto profile = mouse.acceleration_profile == "flat" ? LIBINPUT_CONFIG_ACCEL_PROFILE_FLAT :
+            mouse.acceleration_profile == "adaptive" ? LIBINPUT_CONFIG_ACCEL_PROFILE_ADAPTIVE :
+            libinput_device_config_accel_get_default_profile(handle);
+        if (libinput_device_config_accel_get_profiles(handle) & profile)
+            libinput_device_config_accel_set_profile(handle, profile);
+        libinput_device_config_accel_set_speed(handle, std::isfinite(mouse.sensitivity)
+            ? std::clamp(mouse.sensitivity, -1.0, 1.0) : 0.0);
+    }
+    if (libinput_device_config_scroll_has_natural_scroll(handle))
+        libinput_device_config_scroll_set_natural_scroll_enabled(handle, mouse.natural_scrolling);
+    if (libinput_device_config_left_handed_is_available(handle))
+        libinput_device_config_left_handed_set(handle, mouse.left_handed);
 }
 
 void CompositorImpl::handle_keyboard_modifiers(wl_listener* listener, void* data) {
@@ -2230,7 +2662,7 @@ void CompositorImpl::handle_xdg_map(wl_listener* listener, void* data) {
     View* parent = view->xdg->parent
         ? impl->view_from_surface(view->xdg->parent->base->surface) : nullptr;
     view->dialog = view->xdg->parent != nullptr;
-    view->floating = view->floating || view->dialog;
+    view->floating = view->floating || view->dialog || impl->config().layout.mode == "floating";
     auto* output = parent && parent->mapped ? parent->output : view->output;
     if (!output) {
         output = impl->focused_or_first_output();
@@ -2243,7 +2675,7 @@ void CompositorImpl::handle_xdg_map(wl_listener* listener, void* data) {
             workspace = view->workspace;
         }
         impl->add_view_to_workspace(view, output, workspace);
-        if (view->dialog && output->usable.width > 0 && output->usable.height > 0) {
+        if (view->floating && (view->dialog || impl->config().window_management.center_floating) && output->usable.width > 0 && output->usable.height > 0) {
             const auto& area = output->usable;
             const auto& anchor = parent && parent->mapped ? parent->target : area;
             const auto& client = view->xdg->base->geometry;
@@ -2280,7 +2712,8 @@ void CompositorImpl::handle_xdg_map(wl_listener* listener, void* data) {
 void CompositorImpl::unmap_view(View* view) {
     const bool was_focused = focused_view == view;
     view->mapped = false;
-    if (view->fullscreen) {
+    view->animating = false;
+    if (view->fullscreen && view->group) {
         view->fullscreen = false;
         wlr_scene_node_reparent(&view->group->node, window_tree);
     }
@@ -2291,7 +2724,7 @@ void CompositorImpl::unmap_view(View* view) {
         retile(view->output);
     }
     if (was_focused) {
-        wlr_seat_keyboard_clear_focus(seat);
+        if (!exclusive_layer_focused()) wlr_seat_keyboard_clear_focus(seat);
         focus_next(view->output, 1);
     }
     notify_state();
@@ -2502,21 +2935,7 @@ void CompositorImpl::handle_new_layer_surface(wl_listener* listener, void* data)
     layer->surface = layer_surface;
     layer->output = output;
 
-    wlr_scene_tree* parent = impl->top_tree;
-    switch (layer_surface->pending.layer) {
-    case ZWLR_LAYER_SHELL_V1_LAYER_BACKGROUND:
-        parent = impl->background_tree;
-        break;
-    case ZWLR_LAYER_SHELL_V1_LAYER_BOTTOM:
-        parent = impl->bottom_tree;
-        break;
-    case ZWLR_LAYER_SHELL_V1_LAYER_TOP:
-        parent = impl->top_tree;
-        break;
-    case ZWLR_LAYER_SHELL_V1_LAYER_OVERLAY:
-        parent = impl->overlay_tree;
-        break;
-    }
+    auto* parent = impl->layer_tree(layer_surface->current.layer);
     layer->scene = wlr_scene_layer_surface_v1_create(parent, layer_surface);
     if (!layer->scene) {
         wl_resource_post_no_memory(layer_surface->resource);
@@ -2533,8 +2952,9 @@ void CompositorImpl::handle_new_layer_surface(wl_listener* listener, void* data)
     layer->new_popup.notify = handle_new_layer_popup;
     wl_signal_add(&layer_surface->events.new_popup, &layer->new_popup);
 
+    auto* raw = layer.get();
     impl->layer_surfaces.push_back(std::move(layer));
-    impl->arrange_output(output);
+    handle_layer_commit(&raw->commit, nullptr);
 }
 
 void CompositorImpl::handle_new_layer_popup(wl_listener* listener, void* data) {
@@ -2542,46 +2962,74 @@ void CompositorImpl::handle_new_layer_popup(wl_listener* listener, void* data) {
     layer->impl->add_popup(static_cast<wlr_xdg_popup*>(data), layer->scene->tree);
 }
 
-void CompositorImpl::handle_layer_commit(wl_listener* listener, void* data) {
-    LayerSurface* layer = wl_container_of(listener, layer, commit);
-    CompositorImpl* impl = layer->impl;
-    if (!layer->output) {
-        return;
-    }
-    impl->arrange_output(layer->output);
-    if (layer->surface->surface->mapped &&
-        layer->surface->current.keyboard_interactive !=
-            ZWLR_LAYER_SURFACE_V1_KEYBOARD_INTERACTIVITY_NONE) {
-        impl->enter_keyboard(layer->surface->surface);
-        impl->focused_layer = layer;
-    }
-    (void)data;
+bool CompositorImpl::exclusive_layer_focused() const {
+    return focused_layer && focused_layer->surface->surface->mapped &&
+        focused_layer->surface->current.keyboard_interactive ==
+            ZWLR_LAYER_SURFACE_V1_KEYBOARD_INTERACTIVITY_EXCLUSIVE;
 }
 
-void CompositorImpl::handle_layer_destroy(wl_listener* listener, void* data) {
+void CompositorImpl::restore_layer_focus() {
+    focused_layer = nullptr;
+    for (auto kind : {ZWLR_LAYER_SHELL_V1_LAYER_OVERLAY, ZWLR_LAYER_SHELL_V1_LAYER_TOP}) {
+        for (const auto& layer : std::views::reverse(layer_surfaces)) {
+            const auto& state = layer->surface->current;
+            if (layer->surface->surface->mapped && state.layer == kind &&
+                state.keyboard_interactive == ZWLR_LAYER_SURFACE_V1_KEYBOARD_INTERACTIVITY_EXCLUSIVE) {
+                focused_layer = layer.get();
+                enter_keyboard(layer->surface->surface);
+                return;
+            }
+        }
+    }
+    if (focused_view) focus_view(focused_view, false);
+    else wlr_seat_keyboard_clear_focus(seat);
+}
+
+void CompositorImpl::handle_layer_commit(wl_listener* listener, void*) {
+    LayerSurface* layer = wl_container_of(listener, layer, commit);
+    CompositorImpl* impl = layer->impl;
+    const auto& state = layer->surface->current;
+    const bool mapped = layer->surface->surface->mapped;
+    const bool mapping_changed = mapped != layer->mapped;
+    const auto layout = [](const wlr_layer_surface_v1_state& value) {
+        return std::tie(value.layer, value.anchor, value.exclusive_zone, value.exclusive_edge,
+                        value.desired_width, value.desired_height, value.margin.top,
+                        value.margin.right, value.margin.bottom, value.margin.left);
+    };
+    const bool layout_changed = !layer->layout_state || layout(*layer->layout_state) != layout(state);
+    const bool keyboard_changed = !layer->layout_state ||
+        layer->layout_state->keyboard_interactive != state.keyboard_interactive;
+    layer->mapped = mapped;
+    layer->layout_state = state;
+    if (layer->output && (layout_changed || mapping_changed || layer->surface->initial_commit)) {
+        impl->arrange_output(layer->output, false);
+        impl->notify_state();
+    }
+    if (mapping_changed || keyboard_changed) {
+        if (mapped && state.keyboard_interactive == ZWLR_LAYER_SURFACE_V1_KEYBOARD_INTERACTIVITY_EXCLUSIVE) {
+            impl->restore_layer_focus();
+        } else if (impl->focused_layer == layer &&
+                   (!mapped || state.keyboard_interactive == ZWLR_LAYER_SURFACE_V1_KEYBOARD_INTERACTIVITY_NONE)) {
+            impl->restore_layer_focus();
+        }
+    }
+}
+
+void CompositorImpl::handle_layer_destroy(wl_listener* listener, void*) {
     LayerSurface* layer = wl_container_of(listener, layer, destroy);
     CompositorImpl* impl = layer->impl;
     wl_list_remove(&layer->commit.link);
     wl_list_remove(&layer->destroy.link);
     wl_list_remove(&layer->new_popup.link);
     layer->surface->surface->data = nullptr;
-    if (impl->focused_layer == layer) {
-        impl->focused_layer = nullptr;
-        if (impl->focused_view) {
-            impl->focus_view(impl->focused_view, false);
-        }
-    }
+    const bool was_focused = impl->focused_layer == layer;
     Output* output = layer->output;
-    impl->layer_surfaces.erase(
-        std::remove_if(impl->layer_surfaces.begin(), impl->layer_surfaces.end(),
-                       [layer](const std::unique_ptr<LayerSurface>& candidate) {
-                           return candidate.get() == layer;
-                       }),
-        impl->layer_surfaces.end());
-    if (output) {
-        impl->arrange_output(output);
-    }
-    (void)data;
+    std::erase_if(impl->layer_surfaces, [layer](const auto& candidate) {
+        return candidate.get() == layer;
+    });
+    if (output) impl->arrange_output(output, false);
+    if (was_focused) impl->restore_layer_focus();
+    impl->notify_state();
 }
 
 // ---------------------------------------------------------------------------
@@ -2674,7 +3122,7 @@ void CompositorImpl::handle_x11_map(wl_listener* listener, void* data) {
     CompositorImpl* impl = view->impl;
     view->mapped = true;
     view->dialog = view->x11->parent != nullptr;
-    view->floating = view->floating || view->dialog;
+    view->floating = view->floating || view->dialog || impl->config().layout.mode == "floating";
     if (view->output) {
         impl->add_view_to_workspace(view, view->output, view->workspace);
     } else if (auto* output = impl->focused_or_first_output()) {
@@ -2773,7 +3221,7 @@ int CompositorImpl::handle_animation_timer(void* data) {
     const int duration = std::max(impl->config().animations.duration, 1);
     bool any = false;
     for (auto& view : impl->views) {
-        if (!view->animating) {
+        if (!view->animating || !view->group) {
             continue;
         }
         double progress = static_cast<double>(now_ms() - view->anim_start_ms) /
@@ -2813,6 +3261,14 @@ std::string CompositorImpl::state_json() const {
     root["compositor"] = "silenwm";
     root["version"] = "0.2.0";
     root["config_valid"] = config().valid;
+    root["settings"] = active_settings;
+    root["revision"] = SILENWM_REVISION;
+    root["wlroots"] = SILENWM_WLROOTS_VERSION;
+    root["renderer"] = wlr_renderer_is_pixman(renderer) ? "Pixman" :
+        wlr_renderer_is_gles2(renderer) ? "GLES2" : "Vulkan or driver renderer";
+    root["backend"] = outputs.empty() ? "No active outputs" :
+        wlr_backend_is_drm(outputs.front()->wlr_output->backend) ? "DRM" :
+        wlr_backend_is_wl(outputs.front()->wlr_output->backend) ? "Wayland" : "Headless or other";
 
     Json::Value outputs_json(Json::arrayValue);
     for (const auto& output : outputs) {
@@ -2826,10 +3282,60 @@ std::string CompositorImpl::state_json() const {
         item["x"] = output->usable.x;
         item["y"] = output->usable.y;
         item["active_workspace"] = output->active_workspace;
+        item["scale"] = output->wlr_output->scale;
+        item["pixel_width"] = output->wlr_output->width;
+        item["pixel_height"] = output->wlr_output->height;
+        item["refresh_mhz"] = output->wlr_output->refresh;
+        item["transform"] = static_cast<int>(output->wlr_output->transform);
+        const auto full = wlr_output_layout_get(output_layout, output->wlr_output);
+        item["position_x"] = full ? full->x : 0;
+        item["position_y"] = full ? full->y : 0;
+        item["modes"] = Json::Value(Json::arrayValue);
+        wlr_output_mode* mode;
+        wl_list_for_each(mode, &output->wlr_output->modes, link) {
+            Json::Value available;
+            available["width"] = mode->width;
+            available["height"] = mode->height;
+            available["refresh_mhz"] = mode->refresh;
+            item["modes"].append(std::move(available));
+        }
         item["focused"] = output.get() == focused_output;
         outputs_json.append(item);
     }
     root["outputs"] = outputs_json;
+    root["display_trial"] = display_trial ? display_trial->next.name : "";
+    root["pointers"] = Json::Value(Json::arrayValue);
+    for (const auto& pointer : pointers) {
+        auto* handle = pointer->handle;
+        Json::Value device;
+        device["name"] = pointer->input->name;
+        device["speed"] = libinput_device_config_accel_is_available(handle) != 0;
+        device["flat"] = (libinput_device_config_accel_get_profiles(handle) & LIBINPUT_CONFIG_ACCEL_PROFILE_FLAT) != 0;
+        device["adaptive"] = (libinput_device_config_accel_get_profiles(handle) & LIBINPUT_CONFIG_ACCEL_PROFILE_ADAPTIVE) != 0;
+        device["natural"] = libinput_device_config_scroll_has_natural_scroll(handle) != 0;
+        const bool touchpad = libinput_device_config_tap_get_finger_count(handle) > 0;
+        device["tap"] = touchpad;
+        device["enable"] = touchpad && (libinput_device_config_send_events_get_modes(handle) & LIBINPUT_CONFIG_SEND_EVENTS_DISABLED);
+        device["left_handed"] = libinput_device_config_left_handed_is_available(handle) != 0;
+        root["pointers"].append(std::move(device));
+    }
+
+    Json::Value layers(Json::arrayValue);
+    for (const auto& layer : layer_surfaces) {
+        if (!layer->mapped || !layer->output) continue;
+        Json::Value item;
+        item["namespace"] = layer->surface->namespace_;
+        item["output"] = layer->output->name;
+        item["exclusive_zone"] = layer->surface->current.exclusive_zone;
+        int x = 0, y = 0;
+        wlr_scene_node_coords(&layer->scene->tree->node, &x, &y);
+        item["x"] = x;
+        item["y"] = y;
+        item["width"] = layer->surface->surface->current.width;
+        item["height"] = layer->surface->surface->current.height;
+        layers.append(item);
+    }
+    root["layer_surfaces"] = layers;
 
     Json::Value windows(Json::arrayValue);
     for (const auto& view : views) {
@@ -2860,6 +3366,8 @@ std::string CompositorImpl::state_json() const {
             item["index"] = workspace->index;
             item["output"] = output->name;
             item["active"] = workspace->index == output->active_workspace;
+            const auto index = static_cast<size_t>(workspace->index);
+            item["name"] = index < config().workspaces.names.size() ? config().workspaces.names[index] : "";
             item["windows"] = static_cast<Json::UInt>(workspace->views.size());
             workspaces_json.append(item);
         }
@@ -2901,6 +3409,27 @@ ConfigManager& Compositor::config_manager() {
 
 bool Compositor::reload_config() {
     return impl_->reload_config();
+}
+
+bool Compositor::set_settings(const Json::Value& changes, std::string& error) {
+    if (!update_settings(impl_->config_manager, changes, error)) return false;
+    impl_->apply_configuration(false, changes);
+    return true;
+}
+
+bool Compositor::try_display(const Json::Value& request, std::string& error) {
+    return impl_->try_display(request, error);
+}
+
+bool Compositor::finish_display(bool keep, std::string& error) {
+    return impl_->finish_display(keep, error);
+}
+
+bool Compositor::record_shortcut(bool active) {
+    if (active && (impl_->focused_layer || !impl_->focused_view ||
+                   impl_->focused_view->app_id != "silen-settings")) return false;
+    impl_->recording_until = active ? now_ms() + 15000 : 0;
+    return true;
 }
 
 std::string Compositor::state_json() const {
@@ -2979,8 +3508,12 @@ bool Compositor::move_view_to_workspace(int id, int index) {
     return false;
 }
 
+bool Compositor::open_launcher() {
+    return impl_->open_launcher();
+}
+
 bool Compositor::launch(const std::string& command) {
-    return impl_->spawn_command(command);
+    return impl_->spawn_command(command) > 0;
 }
 
 void Compositor::quit() {

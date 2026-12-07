@@ -1,0 +1,108 @@
+#include "silenwm/common/settings.hpp"
+#include "silenwm/shell/wallpaper.hpp"
+
+#include <QDir>
+#include <QFile>
+#include <QGuiApplication>
+#include <QPainter>
+#include <QTemporaryDir>
+
+#include <filesystem>
+#include <fstream>
+#include <iostream>
+#include <sys/stat.h>
+
+using namespace silenwm;
+
+namespace {
+
+void require(bool condition, const char* message) {
+    if (!condition) throw std::runtime_error(message);
+}
+
+} // namespace
+
+int main(int argc, char** argv) {
+    QGuiApplication app(argc, argv);
+    QTemporaryDir directory;
+    require(directory.isValid(), "temporary test directory");
+    qputenv("HOME", directory.path().toUtf8());
+    qputenv("XDG_CACHE_HOME", (directory.path() + "/cache").toUtf8());
+    const auto config = std::filesystem::path(directory.path().toStdString()) / "config.toml";
+    std::ofstream(config) << "[custom]\nanswer = 42\n\n[layout]\nmode = 'vertical'\n";
+    ConfigManager manager;
+    require(manager.load_from(config), "load original config");
+    const auto folder = QString::fromStdString(wallpaper_directory().string());
+    require(QDir().mkpath(folder), "create wallpaper directory");
+    const auto imagePath = folder + "/Sample.PNG";
+    QImage original(240, 120, QImage::Format_RGB32);
+    original.fill(Qt::red);
+    require(original.save(imagePath, "PNG"), "write PNG fixture");
+    std::ofstream((folder + "/ignore.txt").toStdString()) << "not an image";
+    require(discoverWallpapers(folder) == QStringList{imagePath}, "discover wallpaper formats case-insensitively");
+    require(wallpaperThumbnail(imagePath).size() == QSize(176, 88), "scaled thumbnail");
+    require(wallpaperThumbnail(imagePath).pixelColor(20, 20) == QColor(Qt::red), "cached thumbnail");
+    original.fill(Qt::green);
+    require(original.save(imagePath, "PNG"), "rewrite source image");
+    require(wallpaperThumbnail(imagePath).pixelColor(20, 20) == QColor(Qt::green), "invalidate changed thumbnail");
+    original.fill(Qt::red);
+    require(original.save(imagePath, "PNG"), "restore source image");
+    require(is_user_wallpaper(imagePath.toStdString()) && !is_user_wallpaper("/tmp/image.png"), "confine wallpapers");
+
+    Json::Value changes;
+    changes["appearance"]["wallpaper"] = imagePath.toStdString();
+    changes["appearance"]["wallpaper_mode"] = "fit";
+    changes["layout"]["inner_gap"] = 17;
+    changes["layout"]["master_ratio"] = .75;
+    changes["startup"]["disabled"].append("command");
+    struct stat before{}, after{};
+    require(stat(config.c_str(), &before) == 0, "stat original");
+    std::string error;
+    if (!update_settings(manager, changes, error)) throw std::runtime_error(error);
+    require(stat(config.c_str(), &after) == 0 && before.st_ino != after.st_ino, "replace config atomically");
+    require((after.st_mode & 0777) == 0600, "user-only config permissions");
+    const auto file = toml::parse_file(config.string());
+    require(file["custom"]["answer"].value_or(0) == 42, "keep unrelated configuration");
+    require(file["layout"]["mode"].value_or(std::string{}) == "vertical", "keep unrelated settings");
+    ConfigManager resumed;
+    require(resumed.load_from(config), "reload persisted config");
+    require(resumed.get().appearance.wallpaper == imagePath.toStdString(), "persist wallpaper selection");
+    require(resumed.get().layout.inner_gap == 17, "persist integer settings");
+    require(resumed.get().startup.disabled == std::vector<std::string>{"command"}, "persist startup selection");
+
+    changes = Json::Value(Json::objectValue);
+    changes["layout"]["inner_gap"] = -1;
+    require(!update_settings(manager, changes, error), "reject invalid range");
+    require(stat(config.c_str(), &before) == 0 && before.st_ino == after.st_ino, "failed writes leave the config");
+    require(manager.get().layout.inner_gap == 17, "failed update leaves runtime values");
+    changes = Json::Value(Json::objectValue);
+    changes["keybindings"]["launcher"] = "Meta+Q";
+    require(!update_settings(manager, changes, error) && error.find("conflict") != std::string::npos,
+            "detect equivalent shortcut combinations");
+    changes["keybindings"]["launcher"] = "Super+Ctrl+Space";
+    changes["keybindings"]["custom"]["Super+Alt+T"] = "false";
+    require(update_settings(manager, changes, error), "store shortcut commands without invoking them");
+    changes = Json::Value(Json::objectValue);
+    changes["appearance"]["wallpaper"] = "/tmp/outside.png";
+    require(!update_settings(manager, changes, error), "reject wallpapers outside the user directory");
+
+    QImage output(50, 50, QImage::Format_RGB32);
+    output.fill(Qt::black);
+    {
+        QPainter painter(&output);
+        paintWallpaper(painter, output.size(), readWallpaper(imagePath, {4096, 4096}), "fit");
+    }
+    require(output.pixelColor(25, 25) == QColor(Qt::red), "render fit");
+    require(output.pixelColor(0, 0) == QColor(Qt::black), "keep fallback in fit margins");
+    require(QFile::remove(imagePath), "remove selected wallpaper");
+    require(readWallpaper(imagePath, {4096, 4096}).isNull(), "missing image returns the fallback");
+    require(settings_values(manager.get())["appearance"]["wallpaper"].asString() == imagePath.toStdString(),
+            "a temporarily missing image does not erase the selection");
+    const auto away = config.string() + ".real";
+    std::filesystem::rename(config, away);
+    std::filesystem::create_symlink(config.filename(), config);
+    changes["appearance"]["wallpaper"] = "";
+    require(!update_settings(manager, changes, error), "failed filesystem target keeps live settings");
+    require(!manager.get().appearance.wallpaper.empty(), "preserve live selection after a failed write");
+    return 0;
+}

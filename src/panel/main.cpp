@@ -1,87 +1,85 @@
+#include "background.hpp"
+#include "silenwm/shell/ipc_client.hpp"
+#include "silenwm/panel/dock.hpp"
 #include "silenwm/panel/panel.hpp"
-#include "silenwm/common/config.hpp"
 #include "silenwm/common/logging.hpp"
-#include "silenwm/common/string_utils.hpp"
-#include <QApplication>
+
+#include "silenwm/shell/applications.hpp"
+
 #include <QCommandLineParser>
-#include <QFile>
-#include <QJsonDocument>
-#include <QJsonObject>
-#include <QDir>
-#include <QStandardPaths>
-#include <QScreen>
+#include <QGuiApplication>
+#include <QJsonArray>
 
-namespace silenwm {
-
-class PanelApplication : public QApplication {
-    Q_OBJECT
-
-public:
-    PanelApplication(int& argc, char** argv)
-        : QApplication(argc, argv) {
-        setApplicationName("silen-panel");
-        setApplicationVersion("0.1.0");
-        setOrganizationName("Silen Linux");
-        setAttribute(Qt::AA_EnableHighDpiScaling);
-        setAttribute(Qt::AA_UseHighDpiPixmaps);
-    }
-};
-
-}  // namespace silenwm
-
-int main(int argc, char* argv[]) {
+int main(int argc, char** argv) {
+    qputenv("QT_QPA_PLATFORM", "offscreen");
+    QGuiApplication app(argc, argv);
+    app.setApplicationName(QStringLiteral("silen-panel"));
+    silenwm::Applications::initializeIconTheme();
     silenwm::init_logging(silenwm::LogLevel::Info);
 
-    silenwm::PanelApplication app(argc, argv);
-
     QCommandLineParser parser;
-    parser.setApplicationDescription("SilenWM Panel - COSMIC-inspired taskbar");
+    parser.setApplicationDescription(QStringLiteral("SilenWM desktop panel"));
     parser.addHelpOption();
-    parser.addVersionOption();
-
-    QCommandLineOption config_option({"c", "config"}, "Configuration file", "path");
-    parser.addOption(config_option);
-
-    QCommandLineOption position_option({"p", "position"}, "Panel position (top, bottom, left, right)", "pos", "top");
-    parser.addOption(position_option);
-
-    QCommandLineOption height_option({"H", "height"}, "Panel height in pixels", "height", "32");
-    parser.addOption(height_option);
-
+    const QCommandLineOption configOption({QStringLiteral("c"), QStringLiteral("config")},
+        QStringLiteral("Configuration file"), QStringLiteral("path"));
+    const QCommandLineOption socketOption(QStringLiteral("socket"), QStringLiteral("SilenWM IPC socket"),
+                                          QStringLiteral("path"));
+    const QCommandLineOption outputOption(QStringLiteral("output"), QStringLiteral("Wayland output name"),
+                                          QStringLiteral("name"));
+    parser.addOptions({configOption, socketOption, outputOption});
     parser.process(app);
-
-    // Load configuration
-    silenwm::ConfigManager config_mgr;
-    if (!config_mgr.load()) {
-        LOG_WARN("Failed to load config, using defaults");
+    silenwm::ConfigManager manager;
+    if (!(parser.isSet(configOption) ? manager.load_from(parser.value(configOption).toStdString())
+                                    : manager.load())) {
+        return 1;
     }
-
-    auto& config = config_mgr.get_mutable();
-
-    // Override from command line
-    if (parser.isSet(position_option)) {
-        std::string pos = parser.value(position_option).toStdString();
-        if (pos == "top") config.panel.position = silenwm::PanelConfig::Position::Top;
-        else if (pos == "bottom") config.panel.position = silenwm::PanelConfig::Position::Bottom;
-        else if (pos == "left") config.panel.position = silenwm::PanelConfig::Position::Left;
-        else if (pos == "right") config.panel.position = silenwm::PanelConfig::Position::Right;
-    }
-
-    if (parser.isSet(height_option)) {
-        config.panel.height = parser.value(height_option).toInt();
-    }
-
-    // Create panel
-    auto panel = std::make_unique<silenwm::Panel>();
-    panel->set_position(config.panel.position == silenwm::PanelConfig::Position::Top ? Qt::TopEdge :
-                        config.panel.position == silenwm::PanelConfig::Position::Bottom ? Qt::BottomEdge :
-                        config.panel.position == silenwm::PanelConfig::Position::Left ? Qt::LeftEdge : Qt::RightEdge);
-    panel->set_height(config.panel.height);
-    panel->set_visible(config.panel.visible);
-    panel->set_auto_hide(config.panel.auto_hide);
-    panel->show();
-
+    auto previous = manager.get();
+    const auto socket = parser.value(socketOption);
+    const auto output = parser.value(outputOption);
+    std::unique_ptr<silenwm::Panel> panel;
+    std::unique_ptr<silenwm::Dock> dock;
+    silenwm::Background background;
+    const auto appearance = [](silenwm::AppearanceConfig config) {
+        config.wallpaper.clear();
+        config.output_wallpapers.clear();
+        config.wallpaper_mode.clear();
+        return config;
+    };
+    const auto configure = [&](bool first) {
+        const auto& config = manager.get();
+        const bool theme = first || appearance(config.appearance) != appearance(previous.appearance) ||
+            config.animations.shell != previous.animations.shell;
+        const bool bar = first || config.panel != previous.panel;
+        if (theme || bar) {
+            panel.reset();
+            if (config.panel.visible) {
+                panel = std::make_unique<silenwm::Panel>(config, socket, output);
+                if (!panel->start()) return false;
+            }
+        }
+        if (theme || bar || config.dock != previous.dock) {
+            dock.reset();
+            if (config.dock.visible) {
+                dock = std::make_unique<silenwm::Dock>(config, socket, output);
+                if (!dock->start()) return false;
+            }
+        }
+        previous = config;
+        return true;
+    };
+    if (!configure(true)) return 1;
+    QJsonObject settings;
+    silenwm::IpcClient connection(socket, [&](const QJsonObject& state) {
+        const auto next = state.value("settings").toObject();
+        if (!next.isEmpty() && settings != next) {
+            if (manager.reload() && !configure(false)) {
+                app.exit(1);
+                return;
+            }
+            settings = next;
+        }
+        background.update(manager.get().appearance, state.value("outputs").toArray());
+    });
+    connection.start();
     return app.exec();
 }
-
-#include "main.moc"

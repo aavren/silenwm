@@ -1,40 +1,14 @@
-# Settings application
-add_library(silenwm_settings_lib STATIC
-    settings_window.cpp
-    appearance_page.cpp
-    displays_page.cpp
-    keyboard_page.cpp
-    mouse_page.cpp
-    workspaces_page.cpp
-    window_management_page.cpp
-    panel_page.cpp
-    sound_page.cpp
-    network_page.cpp
-    system_page.cpp
-    config_manager.cpp
-)
-
-add_executable(silen-settings
-    main.cpp
-)
-
-target_link_libraries(silen-settings PRIVATE
-    silenwm_settings_lib
-    silenwm_ipc
-    silenwm_common
-    Qt6::Core
-    Qt6::Gui
-    Qt6::Widgets
-    Qt6::Svg
-    Qt6::WaylandClient
-)
-
-target_include_directories(silen-settings PRIVATE
-    ${CMAKE_CURRENT_SOURCE_DIR}/../include
-)
-
-target_compile_features(silen-settings PRIVATE cxx_std_23)
-
-set(CMAKE_AUTOMOC ON)
-set(CMAKE_AUTORCC ON)
-set(CMAKE_AUTOUIC ON)
+add_executable(silen-settings main.cpp settings_window.cpp hardware_pages.cpp wallpaper_picker.cpp service_pages.cpp)
+set_target_properties(silen-settings PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${PROJECT_BINARY_DIR}")
+target_link_libraries(silen-settings PRIVATE silenwm_shell silenwm_panel_model
+    Qt6::Widgets Qt6::Concurrent Qt6::DBus)
+target_compile_options(silen-settings PRIVATE -Wall -Wextra)
+install(TARGETS silen-settings RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
+install(FILES "${PROJECT_SOURCE_DIR}/config/silen-settings.desktop"
+    DESTINATION "${CMAKE_INSTALL_DATADIR}/applications")
+install(FILES "${PROJECT_SOURCE_DIR}/assets/silen-settings.svg"
+    DESTINATION "${CMAKE_INSTALL_DATADIR}/icons/hicolor/scalable/apps")
+configure_file("${PROJECT_SOURCE_DIR}/config/silen-settings.desktop"
+    "${PROJECT_BINARY_DIR}/share/applications/silen-settings.desktop" COPYONLY)
+configure_file("${PROJECT_SOURCE_DIR}/assets/silen-settings.svg"
+    "${PROJECT_BINARY_DIR}/share/icons/hicolor/scalable/apps/silen-settings.svg" COPYONLY)

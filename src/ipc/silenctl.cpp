@@ -21,6 +21,9 @@ namespace {
 constexpr std::string_view usage = R"(Usage: silenctl [--socket PATH] COMMAND
 
   state
+  settings
+  set-settings '{"panel":{"height":32}}'
+  open-launcher
   focus-window ID
   close-window ID
   toggle-floating ID
@@ -90,6 +93,23 @@ Json::Value request_from(const std::vector<std::string_view>& args) {
                                  command == "quit")) {
             request["command"] = command == "state" ? "get_state" :
                                  command == "quit" ? "quit" : "reload_config";
+            return request;
+        }
+        if (args.size() == 1 && (command == "settings" || command == "open-launcher")) {
+            request["command"] = command == "settings" ? "get_settings" : "open_launcher";
+            return request;
+        }
+        if (args.size() == 2 && command == "set-settings") {
+            Json::CharReaderBuilder reader;
+            reader["failIfExtra"] = true;
+            reader["rejectDupKeys"] = true;
+            const auto parser = std::unique_ptr<Json::CharReader>(reader.newCharReader());
+            Json::Value changes;
+            const auto text = args[1];
+            if (!parser->parse(text.data(), text.data() + text.size(), &changes, nullptr) || !changes.isObject())
+                throw std::runtime_error("Expected a JSON settings object");
+            request["command"] = "set_settings";
+            request["changes"] = std::move(changes);
             return request;
         }
         if (args.size() == 2 && (command == "focus-window" || command == "close-window" ||

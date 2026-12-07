@@ -1,8 +1,8 @@
 [Desktop Entry]
 Name=SilenWM
 Comment=A tiling-first Wayland compositor
-Exec=silenwm
-TryExec=silenwm
+Exec=silen-session
+TryExec=silen-session
 Type=Application
 DesktopNames=SilenWM
 Keywords=wayland;compositor;tiling;window-manager;
