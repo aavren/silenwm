@@ -2,17 +2,119 @@
 name = "SilenWM"
 
 [layout]
-mode = "hybrid"
+mode = "tiling"
 master_ratio = 0.60
 outer_gap = 8
 inner_gap = 6
 
 [appearance]
 border_width = 2
-focused_border = "#A3A58A"
-unfocused_border = "#45483E"
+focused_border = "#7292B2"
+unfocused_border = "#48525E"
+background = "#14171B"
+surface = "#1D2228"
+accent = "#7292B2"
+primary_text = "#C5CEDB"
+secondary_text = "#48525E"
 
 [keybindings]
 terminal = "Super+Return"
 launcher = "Super+Space"
 close_window = "Super+Q"
+toggle_floating = "Super+V"
+toggle_fullscreen = "Super+F"
+focus_left = "Super+H"
+focus_down = "Super+J"
+focus_up = "Super+K"
+focus_right = "Super+L"
+move_left = "Super+Shift+H"
+move_down = "Super+Shift+J"
+move_up = "Super+Shift+K"
+move_right = "Super+Shift+L"
+workspace_1 = "Super+1"
+workspace_2 = "Super+2"
+workspace_3 = "Super+3"
+workspace_4 = "Super+4"
+workspace_5 = "Super+5"
+workspace_6 = "Super+6"
+workspace_7 = "Super+7"
+workspace_8 = "Super+8"
+workspace_9 = "Super+9"
+move_to_workspace_1 = "Super+Shift+1"
+move_to_workspace_2 = "Super+Shift+2"
+move_to_workspace_3 = "Super+Shift+3"
+move_to_workspace_4 = "Super+Shift+4"
+move_to_workspace_5 = "Super+Shift+5"
+move_to_workspace_6 = "Super+Shift+6"
+move_to_workspace_7 = "Super+Shift+7"
+move_to_workspace_8 = "Super+Shift+8"
+move_to_workspace_9 = "Super+Shift+9"
+open_settings = "Super+I"
+reload_config = "Super+Shift+R"
+terminal_command = "foot"
+
+[input.keyboard]
+layout = "us"
+variant = ""
+options = ""
+repeat_rate = 25
+repeat_delay = 200
+
+[input.mouse]
+sensitivity = 1.0
+acceleration = 1.0
+natural_scrolling = false
+tap_to_click = true
+
+[monitors]
+[[monitors.rules]]
+name = ""
+x = 0
+y = 0
+width = 0
+height = 0
+refresh_rate = 0
+scale = 1.0
+transform = 0
+enabled = true
+primary = false
+
+[workspaces]
+count = 9
+per_monitor = true
+persistent = false
+
+[window_management]
+focus_follows_mouse = true
+click_to_focus = false
+center_floating = true
+border_width = 2.0
+animate = true
+animation_duration = 150
+
+[panel]
+position = "top"
+height = 32
+width = 0
+visible = true
+auto_hide = false
+modules = [
+    "launcher",
+    "workspaces",
+    "tasks",
+    "tray",
+    "network",
+    "audio",
+    "battery",
+    "clock",
+    "notifications",
+    "power"
+]
+
+[startup]
+applications = []
+
+[animations]
+enabled = false
+duration = 150
+easing = "ease-out"

@@ -1,1 +1,6 @@
-/target
+/build/
+/build-*/
+/CMakeUserPresets.json
+/compile_commands.json
+/.silenwm-archive/
+__pycache__/

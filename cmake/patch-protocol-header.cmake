@@ -1,0 +1,6 @@
+if(NOT DEFINED INPUT)
+    message(FATAL_ERROR "INPUT is required")
+endif()
+file(READ "${INPUT}" content)
+string(REPLACE "const char *namespace" "const char *namespace_" content "${content}")
+file(WRITE "${INPUT}" "${content}")

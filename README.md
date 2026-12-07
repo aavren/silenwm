@@ -1,3 +1,1 @@
-# silenwm
-
-A Wayland compositor written in Rust.
+SilenWM - Window Manager for Silen Linux 
