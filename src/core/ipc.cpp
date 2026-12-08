@@ -271,6 +271,9 @@ std::string IpcServer::process_line(const std::string& line) {
     } else if (command == "open_launcher") {
         ok = compositor_->open_launcher();
         if (!ok) response = "Could not start the configured launcher. Verify Nocturne with just check or just install.";
+    } else if (command == "open_terminal") {
+        ok = compositor_->open_terminal();
+        if (!ok) response = "Could not start an installed terminal emulator";
     } else if (command == "launch") {
         ok = compositor_->launch(root.get("exec", "").asString());
     } else if (command == "reload_config") {
@@ -333,7 +336,7 @@ void IpcServer::flush(Client& client) {
 void IpcServer::remove_client(int fd) {
     clients_.erase(
         std::remove_if(clients_.begin(), clients_.end(),
-                       [this, fd](const std::unique_ptr<Client>& client) {
+                       [fd](const std::unique_ptr<Client>& client) {
                            if (client->fd != fd) {
                                return false;
                            }

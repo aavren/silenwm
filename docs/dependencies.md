@@ -43,3 +43,9 @@ just run
 For a display-manager session, its environment must also resolve the isolated runtime libraries. A system installation on an unsupported ABI is pending distribution-specific packaging. Keep the system compositor's libraries and graphics stack in place.
 
 On NixOS, provision the listed capabilities in a development shell with a pinned Nixpkgs input carrying wlroots 0.20. Run `just check` inside that environment before building. Use a writable prefix for development or package the build declaratively for display-manager use. On immutable distributions, use a compatible toolbox, container or local build prefix and stage artifacts for the operating system's native deployment workflow.
+
+## Screen sharing runtime dependencies
+
+A full desktop install checks the main XDG Desktop Portal D-Bus service, metadata for the GTK and wlroots backends, PipeWire, WirePlumber, Slurp, the D-Bus activation environment updater, and the PulseAudio-compatible `pactl` client. The build-only checks used for staged packaging leave these runtime packages to the target distribution.
+
+Fedora 45 metadata resolved `xdg-desktop-portal-wlr`, `xdg-desktop-portal-gtk` and `slurp`. Fedora packages were extracted under a temporary prefix for isolated tests. Refer to the [readiness report](release-readiness.md) for what was verified. The Debian, Arch, openSUSE, Void, Alpine, Gentoo and Nix paths continue to require release-specific validation.

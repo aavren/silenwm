@@ -1,5 +1,12 @@
 # SilenWM roadmap
 
+## v1.0 stabilization
+
+- Validate Settings edits and persistence, default audio changes, dialogs, OBS recording and browser sharing on a standalone DRM session.
+- Compare affected application paths on NVIDIA and other available GPUs at native refresh rates.
+- Validate a clean dependency transaction and display-manager login before expanding distribution claims.
+- Confirm the project license and publish only after the owner approves the [release gates](docs/release-readiness.md).
+
 | Area | Status | Milestone |
 | --- | --- | --- |
 | Foundation | Implemented | C++23 compositor, wlroots 0.20, same-user IPC and native Qt layer-shell transport. |

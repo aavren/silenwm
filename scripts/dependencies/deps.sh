@@ -43,7 +43,7 @@ need() { local name=$1; shift; "$@" >/dev/null 2>&1 || missing+=("$name"); }
 has_module() { pkg-config --exists "$@"; }
 has_cc() { printf 'int main(void) { return 0; }\n' | "${CC:-cc}" -x c -fsyntax-only -; }
 has_cxx() {
-    printf '#include <expected>\nstd::expected<int, int> value(1);\n' |
+    printf '#include <algorithm>\n#include <array>\n#include <expected>\nstd::expected<int, int> value(1);\nstatic_assert(std::ranges::contains(std::array{1}, 1));\n' |
         "${CXX:-c++}" -std=c++23 -x c++ -fsyntax-only -
 }
 has_wlroots() {
@@ -51,8 +51,11 @@ has_wlroots() {
         [[ $(pkg-config --variable=have_xwayland wlroots-0.20) != false ]]
 }
 has_protocol() {
-    local directory
-    directory=$(pkg-config --variable=pkgdatadir "$1") && [[ -n $directory && -r $directory/$2 ]]
+    local directory protocol
+    directory=$(pkg-config --variable=pkgdatadir "$1") || return 1
+    [[ -n $directory ]] || return 1
+    shift
+    for protocol; do [[ -r $directory/$protocol ]] || return 1; done
 }
 has_qt_plugin() {
     local plugins directory file
@@ -92,7 +95,12 @@ need wlroots has_wlroots
 need zlib has_module zlib
 need drm has_module libdrm
 need wayland has_module 'wayland-client >= 1.22' wayland-server wayland-scanner
-need protocols has_protocol wayland-protocols stable/xdg-shell/xdg-shell.xml
+need protocols has_protocol wayland-protocols stable/xdg-shell/xdg-shell.xml \
+    unstable/pointer-constraints/pointer-constraints-unstable-v1.xml \
+    unstable/relative-pointer/relative-pointer-unstable-v1.xml \
+    staging/ext-image-copy-capture/ext-image-copy-capture-v1.xml \
+    staging/ext-image-capture-source/ext-image-capture-source-v1.xml \
+    staging/ext-foreign-toplevel-list/ext-foreign-toplevel-list-v1.xml
 need wlr-protocols has_protocol wlr-protocols unstable/wlr-layer-shell-unstable-v1.xml
 need xkbcommon has_module xkbcommon
 need libinput has_module libinput
@@ -122,6 +130,7 @@ fi
 need jsoncpp has_module jsoncpp
 need tomlplusplus has_module tomlplusplus
 need gio command -v gio
+need gio-devel has_module gio-2.0
 need python python3 -c "import tomllib"
 
 if (( ${#missing[@]} == 0 )); then

@@ -121,7 +121,7 @@ void SettingsWindow::displays() {
     auto* adaptiveRow = row("Adaptive sync", "Available when the display backend reports variable refresh support.", adaptive);
     auto* scale = new QDoubleSpinBox(content_);
     scale->setRange(0.5, 4);
-    scale->setDecimals(2);
+    scale->setDecimals(3);
     scale->setSingleStep(.25);
     row("Scale", {}, scale);
     auto* positions = new QWidget(content_);
@@ -216,7 +216,7 @@ void SettingsWindow::displays() {
                                           : "Confirm these display settings before they revert.");
         const auto format = [](const QJsonObject& mode, const char* width, const char* height) {
             return QString("%1 × %2 · %3 Hz").arg(mode.value(width).toInt()).arg(mode.value(height).toInt())
-                .arg(mode.value("refresh_mhz").toInt() / 1000.0, 0, 'f', 2);
+                .arg(mode.value("refresh_mhz").toInt() / 1000.0, 0, 'f', 3);
         };
         QString description = format(output, "pixel_width", "pixel_height");
         const auto model = (output.value("make").toString() + ' ' + output.value("model").toString()).simplified();
@@ -282,7 +282,27 @@ void SettingsWindow::inputDevices() {
         return false;
     };
     if (pointers.isEmpty()) row("Pointer devices", "This session has no detected libinput pointer or touchpad.");
-    for (const auto& device : pointers) row(device.toObject().value("name").toString(), "libinput device");
+    QList<QLabel*> runtimeLabels;
+    for (const auto& device : pointers) {
+        auto* runtime = new QLabel(content_);
+        runtime->setTextFormat(Qt::PlainText);
+        runtime->setWordWrap(true);
+        row(device.toObject().value("name").toString(), {}, runtime);
+        runtimeLabels.append(runtime);
+    }
+    livePage_ = [this, runtimeLabels] {
+        const auto devices = state_.value("pointer_state").toArray();
+        for (qsizetype i = 0; i < runtimeLabels.size(); ++i) {
+            const auto device = devices.at(i).toObject();
+            const auto profile = device.value("acceleration_profile").toString("unavailable");
+            QStringList status{QStringLiteral("Active profile: %1").arg(profile)};
+            if (device.value("sensitivity").isDouble())
+                status.append(QStringLiteral("Speed %1").arg(device.value("sensitivity").toDouble(), 0, 'f', 2));
+            if (device.value("touchpad_enabled").isBool())
+                status.append(device.value("touchpad_enabled").toBool() ? "Enabled" : "Disabled");
+            runtimeLabels.at(i)->setText(status.join(" · "));
+        }
+    };
     if (has("speed")) {
         auto* speed = new QDoubleSpinBox(content_);
         speed->setRange(-1, 1);

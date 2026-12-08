@@ -7,6 +7,7 @@
 #include <sys/stat.h>
 #include <QDir>
 #include <QFileInfo>
+#include <QImageIOHandler>
 #include <QImageReader>
 #include <QPainter>
 #include <QSaveFile>
@@ -40,7 +41,11 @@ QImage readWallpaper(const QString& path, QSize limit) {
     reader.setAutoTransform(true);
     const auto source = reader.size();
     if (source.isEmpty()) return {};
-    const auto target = source.scaled(limit, Qt::KeepAspectRatio).boundedTo(source);
+    // The handler scales before applying the file's orientation.
+    const bool rotated = reader.transformation() & QImageIOHandler::TransformationRotate90;
+    if (rotated) limit.transpose();
+    auto target = source.scaled(limit, Qt::KeepAspectRatio).boundedTo(source);
+    target = target.expandedTo({1, 1});
     // Downscale through the image handler where supported and cap decoded allocation.
     reader.setScaledSize(target);
     auto image = reader.read();
@@ -50,13 +55,13 @@ QImage readWallpaper(const QString& path, QSize limit) {
 QImage wallpaperThumbnail(const QString& path) {
     const auto stamp = wallpaperStamp(path);
     if (stamp.isEmpty()) return {};
-    const auto key = QString::fromLatin1(stamp);
+    const auto key = QStringLiteral("2:") + QString::fromLatin1(stamp);
     const auto hash = QCryptographicHash::hash(path.toUtf8(), QCryptographicHash::Sha256).toHex();
     const auto cache = QStandardPaths::writableLocation(QStandardPaths::CacheLocation) + "/wallpapers";
     const auto file = cache + '/' + QString::fromLatin1(hash) + ".png";
     QImage thumbnail(file);
     if (!thumbnail.isNull() && thumbnail.text("SilenWM-Source") == key) return thumbnail;
-    thumbnail = readWallpaper(path, {176, 112});
+    thumbnail = readWallpaper(path, {312, 200});
     if (thumbnail.isNull() || !QDir().mkpath(cache)) return thumbnail;
     thumbnail.setText("SilenWM-Source", key);
     QSaveFile output(file);

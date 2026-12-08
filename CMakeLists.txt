@@ -57,7 +57,7 @@ if(SILENWM_BUILD_COMPOSITOR OR SILENWM_BUILD_SHELL)
         PATH_SUFFIXES share/wlr-protocols/unstable
         REQUIRED)
 
-    add_library(silenwm_common STATIC src/common/config.cpp src/common/logging.cpp src/common/settings.cpp)
+    add_library(silenwm_common STATIC src/common/config.cpp src/common/logging.cpp src/common/settings.cpp src/common/terminal.cpp)
     target_include_directories(silenwm_common PUBLIC include)
     target_link_libraries(silenwm_common PUBLIC tomlplusplus::tomlplusplus silenwm_version
         PRIVATE Threads::Threads PkgConfig::XKBCOMMON
@@ -112,20 +112,22 @@ if(SILENWM_BUILD_COMPOSITOR)
         DEPENDS "${LAYER_SHELL_XML}" "${PROTOCOL_PATCH}"
         VERBATIM)
 
-    add_executable(silenwm
-        src/main.cpp
-        src/core/compositor.cpp
+    add_library(silenwm_compositor_support STATIC
         src/core/ipc.cpp
         src/core/screenshot.cpp
         "${LAYER_SHELL_HEADER}")
-    target_compile_definitions(silenwm PRIVATE WLR_USE_UNSTABLE
+    target_compile_definitions(silenwm_compositor_support PUBLIC WLR_USE_UNSTABLE
         SILENWM_WLROOTS_VERSION="${WLROOTS_VERSION}")
-    target_compile_options(silenwm PRIVATE -Wall -Wextra)
-    target_include_directories(silenwm PRIVATE "${GEN_DIR}")
-    target_link_libraries(silenwm PRIVATE
+    target_compile_options(silenwm_compositor_support PRIVATE -Wall -Wextra)
+    target_include_directories(silenwm_compositor_support PUBLIC "${GEN_DIR}")
+    target_link_libraries(silenwm_compositor_support PUBLIC
         silenwm_common silenwm_tiling
         PkgConfig::WLROOTS PkgConfig::WAYLAND_SERVER PkgConfig::XKBCOMMON
         PkgConfig::LIBINPUT PkgConfig::PIXMAN PkgConfig::DRM PkgConfig::JSONCPP ZLIB::ZLIB)
+
+    add_executable(silenwm src/main.cpp src/core/compositor.cpp)
+    target_compile_options(silenwm PRIVATE -Wall -Wextra)
+    target_link_libraries(silenwm PRIVATE silenwm_compositor_support)
 
     if(BUILD_TESTING)
         add_executable(silenwm-screenshot-test tests/screenshot.cpp src/core/screenshot.cpp)
@@ -134,6 +136,33 @@ if(SILENWM_BUILD_COMPOSITOR)
         target_link_libraries(silenwm-screenshot-test PRIVATE PkgConfig::WLROOTS PkgConfig::WAYLAND_SERVER
             PkgConfig::PIXMAN PkgConfig::DRM ZLIB::ZLIB)
         add_test(NAME screenshot COMMAND silenwm-screenshot-test)
+
+        pkg_check_modules(TEST_WAYLAND_CLIENT REQUIRED IMPORTED_TARGET wayland-client)
+        pkg_get_variable(TEST_WAYLAND_PROTOCOLS wayland-protocols pkgdatadir)
+        set(compositor_test_protocols)
+        foreach(protocol IN ITEMS stable/xdg-shell/xdg-shell
+                unstable/pointer-constraints/pointer-constraints-unstable-v1
+                unstable/relative-pointer/relative-pointer-unstable-v1
+                staging/ext-image-capture-source/ext-image-capture-source-v1
+                staging/ext-image-copy-capture/ext-image-copy-capture-v1
+                staging/ext-foreign-toplevel-list/ext-foreign-toplevel-list-v1)
+            get_filename_component(name "${protocol}" NAME)
+            set(xml "${TEST_WAYLAND_PROTOCOLS}/${protocol}.xml")
+            if(NOT EXISTS "${xml}")
+                message(FATAL_ERROR "The compositor tests require wayland-protocols with ${protocol}.xml")
+            endif()
+            add_custom_command(
+                OUTPUT "${GEN_DIR}/${name}-client.h" "${GEN_DIR}/${name}-client.c"
+                COMMAND "${WAYLAND_SCANNER}" client-header "${xml}" "${GEN_DIR}/${name}-client.h"
+                COMMAND "${WAYLAND_SCANNER}" private-code "${xml}" "${GEN_DIR}/${name}-client.c"
+                DEPENDS "${xml}" VERBATIM)
+            list(APPEND compositor_test_protocols "${GEN_DIR}/${name}-client.h" "${GEN_DIR}/${name}-client.c")
+        endforeach()
+        add_executable(silenwm-compositor-test tests/compositor.cpp ${compositor_test_protocols})
+        target_link_libraries(silenwm-compositor-test PRIVATE silenwm_compositor_support
+            PkgConfig::TEST_WAYLAND_CLIENT)
+        add_test(NAME compositor COMMAND silenwm-compositor-test)
+        set_tests_properties(compositor PROPERTIES TIMEOUT 20)
     endif()
 
     install(TARGETS silenwm RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
@@ -161,6 +190,11 @@ if(SILENWM_BUILD_SHELL)
         install(PROGRAMS scripts/silen-session scripts/silen-autostart DESTINATION ${CMAKE_INSTALL_BINDIR})
         install(FILES config/silenwm.desktop DESTINATION ${CMAKE_INSTALL_DATADIR}/wayland-sessions)
         install(FILES config/silenwm-portals.conf DESTINATION ${CMAKE_INSTALL_DATADIR}/xdg-desktop-portal)
+        install(FILES README.md DESTINATION ${CMAKE_INSTALL_DOCDIR})
+        install(FILES CHANGELOG.md RELEASE_NOTES.md BUG_AUDIT.md SETTINGS_AUDIT.md TEST_REPORT.md
+            DESTINATION ${CMAKE_INSTALL_DOCDIR} OPTIONAL)
+        install(DIRECTORY docs/ DESTINATION ${CMAKE_INSTALL_DOCDIR}/docs FILES_MATCHING PATTERN "*.md")
+        install(FILES LICENSE DESTINATION ${CMAKE_INSTALL_DOCDIR} OPTIONAL)
     endif()
 endif()
 

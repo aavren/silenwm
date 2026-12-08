@@ -32,16 +32,36 @@ int main(int argc, char** argv) {
     std::ofstream(config) << "[custom]\nanswer = 42\n\n[layout]\nmode = 'vertical'\n";
     ConfigManager manager;
     require(manager.load_from(config), "load original config");
+    require(manager.get().input.mouse.acceleration_profile == "flat", "missing acceleration preference defaults to flat");
+    require(!Color::try_from_hex("#FZ0011"), "reject partially parsed hex color");
     const auto folder = QString::fromStdString(wallpaper_directory().string());
     require(QDir().mkpath(folder), "create wallpaper directory");
     const auto imagePath = folder + "/Sample.PNG";
-    QImage original(240, 120, QImage::Format_RGB32);
+    QImage original(624, 312, QImage::Format_RGB32);
     original.fill(Qt::red);
     require(original.save(imagePath, "PNG"), "write PNG fixture");
     std::ofstream((folder + "/ignore.txt").toStdString()) << "not an image";
     require(discoverWallpapers(folder) == QStringList{imagePath}, "discover wallpaper formats case-insensitively");
-    require(wallpaperThumbnail(imagePath).size() == QSize(176, 88), "scaled thumbnail");
+    require(wallpaperThumbnail(imagePath).size() == QSize(312, 156), "scaled thumbnail");
     require(wallpaperThumbnail(imagePath).pixelColor(20, 20) == QColor(Qt::red), "cached thumbnail");
+    for (const auto& size : {QSize(200, 600), QSize(1600, 100)}) {
+        const auto path = folder + "/Aspect.png";
+        QImage fixture(size, QImage::Format_RGB32);
+        fixture.fill(Qt::red);
+        {
+            QPainter painter(&fixture);
+            painter.fillRect(0, size.height() * 3 / 4, size.width(), size.height() / 4, Qt::blue);
+        }
+        require(fixture.save(path), "write wallpaper aspect ratio fixture");
+        const auto preview = wallpaperThumbnail(path);
+        require(preview.size() == size.scaled({312, 200}, Qt::KeepAspectRatio), "contain thumbnail with full aspect ratio");
+        require(preview.pixelColor(preview.width() / 2, 0) == QColor(Qt::red) &&
+                preview.pixelColor(preview.width() / 2, preview.height() - 1) == QColor(Qt::blue),
+                "thumbnail includes both ends of the original image");
+    }
+    const auto broken = folder + "/Broken.png";
+    std::ofstream(broken.toStdString()) << "invalid PNG";
+    require(wallpaperThumbnail(broken).isNull(), "corrupted wallpaper has no thumbnail");
     original.fill(Qt::green);
     require(original.save(imagePath, "PNG"), "rewrite source image");
     require(wallpaperThumbnail(imagePath).pixelColor(20, 20) == QColor(Qt::green), "invalidate changed thumbnail");
@@ -75,12 +95,35 @@ int main(int argc, char** argv) {
     require(resumed.get().appearance.wallpaper == imagePath.toStdString(), "persist wallpaper selection");
     require(resumed.get().layout.inner_gap == 17, "persist integer settings");
     require(resumed.get().startup.disabled == std::vector<std::string>{"command"}, "persist startup selection");
+    require(resumed.get().keybindings.terminal_command == "auto", "fresh configuration detects a terminal");
+    require(update_settings(manager, changes, error), "accept repeated settings");
+    require(stat(config.c_str(), &before) == 0 && before.st_ino == after.st_ino,
+            "repeated settings avoid replacing the config file");
+
+    const auto invalid = config.parent_path() / "invalid.toml";
+    std::ofstream(invalid) << "[invalid syntax";
+    qputenv("SILENWM_CONFIG", invalid.c_str());
+    ConfigManager recovery;
+    require(recovery.load() && !recovery.get().valid && recovery.get().config_path == invalid &&
+            recovery.get().input.mouse.acceleration_profile == "flat", "damaged config starts with safe defaults");
+    require(!update_settings(recovery, changes, error), "a settings write preserves a corrupted config for repair");
+    std::ofstream(invalid) << "[input.mouse]\nacceleration_profile = 'adaptive'\n";
+    require(recovery.reload() && recovery.get().valid &&
+            recovery.get().input.mouse.acceleration_profile == "adaptive", "recover and preserve explicitly enabled acceleration");
+    qunsetenv("SILENWM_CONFIG");
 
     changes = Json::Value(Json::objectValue);
     changes["layout"]["inner_gap"] = -1;
     require(!update_settings(manager, changes, error), "reject invalid range");
     require(stat(config.c_str(), &before) == 0 && before.st_ino == after.st_ino, "failed writes leave the config");
     require(manager.get().layout.inner_gap == 17, "failed update leaves runtime values");
+    changes = Json::Value(Json::objectValue);
+    changes["keybindings"]["terminal_command"] = "kitty --config custom";
+    require(!update_settings(manager, changes, error), "terminal picker only accepts registered emulators");
+    changes["keybindings"]["terminal_command"] = "kitty";
+    require(update_settings(manager, changes, error) && manager.get().keybindings.terminal_command == "kitty",
+            "terminal selection persists through settings IPC");
+    changes = Json::Value(Json::objectValue);
     changes = Json::Value(Json::objectValue);
     changes["keybindings"]["launcher"] = "Meta+Q";
     require(!update_settings(manager, changes, error) && error.find("conflict") != std::string::npos,

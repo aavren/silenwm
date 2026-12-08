@@ -38,7 +38,7 @@ namespace silenwm {
 namespace {
 
 const QStringList pages{"Overview", "Style", "Wallpaper", "Displays", "Window management", "Workspaces",
-    "Panel and dock", "Application launcher", "Keyboard shortcuts", "Mouse and touchpad", "Screenshots",
+    "Panel and dock", "Application launcher", "Default apps", "Keyboard shortcuts", "Mouse and touchpad", "Screenshots",
     "Audio", "Network", "Bluetooth", "Notifications", "Startup applications", "Session", "About"};
 const QStringList descriptions{
     "Access common desktop settings and manage a portable configuration.",
@@ -49,6 +49,7 @@ const QStringList descriptions{
     "Set how workspaces are presented on connected outputs.",
     "Customize the top panel and the running-applications dock.",
     "Configure the external Nocturne application launcher.",
+    "Choose the terminal for Super+Enter and the apps that open links and files.",
     "Find, record and customize shortcuts used by the compositor.",
     "Adjust the libinput features available on connected devices.",
     "Capture screen content and choose its destination.",
@@ -64,7 +65,8 @@ const QStringList keywords{
     "import export reset backup", "theme font cursor icon accent color border", "background image picture",
     "monitor resolution refresh scale arrangement rotate", "tile layout master gap focus floating rules",
     "virtual desktop names empty count", "clock time date tray battery indicator icon",
-    "Nocturne search application terminal", "hotkeys binding conflict record", "input libinput pointer tapping scrolling",
+    "Nocturne search application terminal", "terminal browser email folders text pdf image audio video file associations",
+    "hotkeys binding conflict record", "input libinput pointer tapping scrolling",
     "region screenshot snip capture clipboard png", "sound speaker microphone volume pipewire",
     "wifi ethernet ip NetworkManager", "bluez pair wireless", "toast do not disturb history",
     "login autostart executable", "logout shutdown suspend idle", "hardware version graphics memory"
@@ -214,6 +216,7 @@ void SettingsWindow::showPage(int category) {
     case Workspaces: workspaces(); break;
     case PanelDock: panel(); break;
     case Launcher: launcher(); break;
+    case DefaultApps: defaultApps(); break;
     case Keyboard: keyboard(); break;
     case Pointer: inputDevices(); break;
     case Screenshots: screenshots(); break;
@@ -231,11 +234,15 @@ void SettingsWindow::showPage(int category) {
 
 void SettingsWindow::receive(const QJsonObject& state) {
     const auto previous = config_;
+    const bool recovered = !state_.value("config_valid").toBool(true) &&
+                            state.value("config_valid").toBool(true);
     const bool pointersChanged = state_.value("pointers") != state.value("pointers");
     state_ = state;
     config_ = state.value("settings").toObject();
     if (state_.isEmpty()) status("SilenWM IPC is disconnected.");
-    else if (previous.isEmpty()) status({});
+    else if (!state_.value("config_valid").toBool(true))
+        status("SilenWM is using defaults. Repair the configuration file to save changes.");
+    else if (previous.isEmpty() || recovered) status({});
     if (previous != config_) {
         updateTheme();
         for (const auto& sync : bindings_) sync();
@@ -458,7 +465,7 @@ void SettingsWindow::workspaces() {
     integer("Default workspace", "Initial workspace on connected outputs for the next session.",
             "workspaces", "default_workspace", 1, 32);
     auto* names = new QPushButton("Edit workspace names", content_);
-    row("Workspace names", "Names appear in panel tooltips. Workspace buttons keep their numbers.", names);
+    row("Workspace names", "Names appear in panel tooltips and in the Names indicator style.", names);
     connect(names, &QPushButton::clicked, this, [this] {
         QStringList before;
         for (const auto& item : value("workspaces", "names").toArray()) before.append(item.toString());
@@ -603,7 +610,7 @@ void SettingsWindow::panel() {
     select("Panel edge", {}, "panel", "position",
         {{"Top", "top"}, {"Bottom", "bottom"}, {"Left", "left"}, {"Right", "right"}});
     color("Panel background", "panel_background");
-    integer("Panel font size", "Use 0 for the interface size.", "appearance", "panel_font_size", 0, 24, " px");
+    fontSizePicker("Panel font size", "panel_font_size");
     integer("Panel height", {}, "panel", "height", 16, 80, " px");
     integer("Panel background opacity", {}, "panel", "opacity", 25, 100, "%");
     select("Clock format", {}, "panel", "clock_format",

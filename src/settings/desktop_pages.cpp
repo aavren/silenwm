@@ -186,6 +186,22 @@ void SettingsWindow::themePicker(const QString& label, const QString& key, bool 
     select(label, "Applications with their own theme may need to reopen.", "appearance", key, options);
 }
 
+void SettingsWindow::fontSizePicker(const QString& label, const QString& key) {
+    auto* size = new QComboBox(content_);
+    size->addItem("Interface default", 0);
+    for (int pixels = 9; pixels <= 24; ++pixels)
+        size->addItem(QString("%1 px").arg(pixels), pixels);
+    row(label, {}, size);
+    bind("appearance", key, [size](const QJsonValue& field) {
+        const QSignalBlocker blocker(size);
+        size->setEnabled(field.isDouble());
+        size->setCurrentIndex(size->findData(field.toInt()));
+    });
+    connect(size, &QComboBox::activated, this, [this, size, key] {
+        change("appearance", key, size->currentData().toInt());
+    });
+}
+
 void SettingsWindow::appearance() {
     themes();
     const QList<QPair<QString, QString>> colors{
@@ -200,8 +216,8 @@ void SettingsWindow::appearance() {
     fontPicker("Interface font", "font_family");
     fontPicker("Monospace font", "monospace", true);
     integer("Interface font size", {}, "appearance", "font_size", 9, 20, " px");
-    integer("Settings font size", "Use 0 for the interface size.", "appearance", "settings_font_size", 0, 24, " px");
-    integer("Panel font size", "Use 0 for the interface size.", "appearance", "panel_font_size", 0, 24, " px");
+    fontSizePicker("Settings font size", "settings_font_size");
+    fontSizePicker("Panel font size", "panel_font_size");
     themePicker("Icon theme", "icon_theme", false);
     themePicker("Cursor theme", "cursor_theme", true);
     integer("Cursor size", {}, "appearance", "cursor_size", 12, 96, " px");
@@ -418,9 +434,17 @@ void SettingsWindow::screenshots() {
     toggle("Show notification", "Show a Silen banner after a successful capture.", "screenshots", "notification");
     if (!QStandardPaths::findExecutable("canberra-gtk-play").isEmpty())
         toggle("Play camera sound", {}, "screenshots", "sound");
+    else row("Camera sound", "Unavailable without canberra-gtk-play.");
     toggle("Save screenshot files", "When file saving is off, screenshots go to the clipboard.", "screenshots", "save");
     auto* directory = new QPushButton("Choose directory", content_);
     row("Screenshot directory", "Defaults to ~/Pictures/Screenshots.", directory);
+    bind("screenshots", "directory", [directory](const QJsonValue& field) {
+        const auto path = field.toString();
+        const auto name = QFileInfo(path).fileName();
+        directory->setText(path.isEmpty() ? QStringLiteral("Choose directory") : (name.isEmpty() ? path : name));
+        directory->setToolTip(path);
+        directory->setEnabled(field.isString());
+    });
     connect(directory, &QPushButton::clicked, this, [this] {
         const auto directory = QFileDialog::getExistingDirectory(this, "Screenshot directory", QDir::homePath());
         if (!directory.isEmpty()) change("screenshots", "directory", directory);

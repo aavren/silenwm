@@ -40,3 +40,15 @@ SILENWM_SKIP_DEPS=1 just install
 The dry run probes installed capabilities and displays the dependency and Nocturne plan. It performs no package transaction, build or provisioning. The skip option checks your existing dependencies before continuing and still provisions Nocturne when required.
 
 Staging covers the native SilenWM artifacts. Nocturne is an independently managed dependency of the destination session. It is installed to the invoking user's executable directory during a regular installation. The installed session includes that directory in executable discovery. [Nocturne integration](nocturne.md)
+
+## v1.0 deployment checks
+
+`just install` builds in Release mode by default. It verifies executable and desktop resources including the desktop-specific portal file. The standalone session exports its own Wayland and IPC environment before starting the panel or launching autostart entries. The portal uses the wlroots backend for ScreenCast and Screenshot and GTK for general desktop portal requests.
+
+```sh
+DESTDIR=/tmp/silenwm-stage just install
+DESTDIR=/tmp/silenwm-stage just uninstall
+scripts/release-artifacts.sh build-dev dist
+```
+
+A staging install checks build dependencies and leaves external launcher and runtime packages to the target system. Source and staged archives are local preparation artifacts. The staged archive depends on the host's runtime ABI. Public redistribution and native packaging require a project-owner license decision and distribution validation.

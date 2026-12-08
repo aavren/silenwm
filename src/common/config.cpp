@@ -1,7 +1,9 @@
 #include "silenwm/common/config.hpp"
 
 #include <cerrno>
+#include <charconv>
 #include <cstring>
+#include <fcntl.h>
 #include <sstream>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -65,16 +67,13 @@ std::optional<Color> Color::try_from_hex(const std::string& hex) {
     if (clean.length() != 6) {
         return std::nullopt;
     }
-    try {
-        int r = std::stoi(clean.substr(0, 2), nullptr, 16);
-        int g = std::stoi(clean.substr(2, 2), nullptr, 16);
-        int b = std::stoi(clean.substr(4, 2), nullptr, 16);
-        return Color{static_cast<float>(r) / 255.0f,
-                     static_cast<float>(g) / 255.0f,
-                     static_cast<float>(b) / 255.0f, 1.0f};
-    } catch (...) {
-        return std::nullopt;
-    }
+    unsigned rgb;
+    const auto* end = clean.data() + clean.size();
+    const auto parsed = std::from_chars(clean.data(), end, rgb, 16);
+    if (parsed.ec != std::errc{} || parsed.ptr != end) return std::nullopt;
+    return Color{static_cast<float>((rgb >> 16) & 255) / 255.0f,
+                 static_cast<float>((rgb >> 8) & 255) / 255.0f,
+                 static_cast<float>(rgb & 255) / 255.0f, 1.0f};
 }
 
 std::string Color::to_hex() const {
@@ -94,13 +93,13 @@ ConfigManager::~ConfigManager() = default;
 
 std::vector<std::filesystem::path> ConfigManager::default_config_paths() {
     std::vector<std::filesystem::path> paths;
-    if (const char* env = std::getenv("SILENWM_CONFIG")) {
+    if (const char* env = std::getenv("SILENWM_CONFIG"); env && *env) {
         paths.emplace_back(env);
     }
-    if (const char* xdg = std::getenv("XDG_CONFIG_HOME")) {
+    if (const char* xdg = std::getenv("XDG_CONFIG_HOME"); xdg && std::filesystem::path(xdg).is_absolute()) {
         paths.emplace_back(std::filesystem::path(xdg) / "silenwm" / "config.toml");
     }
-    if (const char* home = std::getenv("HOME")) {
+    if (const char* home = std::getenv("HOME"); home && std::filesystem::path(home).is_absolute()) {
         paths.emplace_back(std::filesystem::path(home) / ".config" / "silenwm" / "config.toml");
     }
     paths.emplace_back("/etc/silenwm/config.toml");
@@ -110,8 +109,16 @@ std::vector<std::filesystem::path> ConfigManager::default_config_paths() {
 bool ConfigManager::load() {
     for (const auto& path : default_config_paths()) {
         if (!std::filesystem::exists(path)) continue;
-        if (path != "/etc/silenwm/config.toml" || path == user_config_path()) return load_from(path);
-        return initialize_from(path);
+        const bool shared = path == "/etc/silenwm/config.toml" && path != user_config_path();
+        if (shared ? initialize_from(path) : load_from(path)) return true;
+        // Keep the original file available for repair and keep watching it.
+        config_ = Config{};
+        apply_defaults(config_);
+        config_.valid = false;
+        config_.config_path = path;
+        last_loaded_path_ = path;
+        LOG_WARN("Using safe session defaults until the configuration is repaired");
+        return true;
     }
     if (const char* defaults = std::getenv("SILENWM_DEFAULT_CONFIG"); defaults && *defaults &&
         std::filesystem::exists(defaults)) return initialize_from(defaults);
@@ -138,13 +145,13 @@ bool ConfigManager::initialize_from(const std::filesystem::path& path) {
 }
 
 std::filesystem::path ConfigManager::user_config_path() {
-    if (const char* env = std::getenv("SILENWM_CONFIG")) {
+    if (const char* env = std::getenv("SILENWM_CONFIG"); env && *env) {
         return env;
     }
-    if (const char* xdg = std::getenv("XDG_CONFIG_HOME")) {
+    if (const char* xdg = std::getenv("XDG_CONFIG_HOME"); xdg && std::filesystem::path(xdg).is_absolute()) {
         return std::filesystem::path(xdg) / "silenwm" / "config.toml";
     }
-    if (const char* home = std::getenv("HOME")) {
+    if (const char* home = std::getenv("HOME"); home && std::filesystem::path(home).is_absolute()) {
         return std::filesystem::path(home) / ".config" / "silenwm" / "config.toml";
     }
     return "/etc/silenwm/config.toml";
@@ -285,6 +292,8 @@ toml::table ConfigManager::serialize(const Config& cfg) {
 
     toml::table input_tbl;
     toml::table kb_cfg;
+    kb_cfg.insert("rules", cfg.input.keyboard.rules);
+    kb_cfg.insert("model", cfg.input.keyboard.model);
     kb_cfg.insert("layout", cfg.input.keyboard.layout);
     kb_cfg.insert("variant", cfg.input.keyboard.variant);
     kb_cfg.insert("options", cfg.input.keyboard.options);
@@ -311,6 +320,7 @@ toml::table ConfigManager::serialize(const Config& cfg) {
     for (const auto& rule : cfg.monitors.rules) {
         toml::table r;
         r.insert("name", rule.name);
+        if (!rule.identity.empty()) r.insert("identity", rule.identity);
         r.insert("x", rule.x);
         r.insert("y", rule.y);
         r.insert("width", rule.width);
@@ -454,6 +464,11 @@ bool ConfigManager::commit(const toml::table& table, Config candidate, std::stri
             unlink(temporary.c_str());
             throw std::runtime_error("Could not atomically write " + target.string());
         }
+        const auto parent = target.parent_path().empty() ? std::filesystem::path(".") : target.parent_path();
+        const int directory_fd = open(parent.c_str(), O_RDONLY | O_CLOEXEC | O_DIRECTORY);
+        if (directory_fd < 0 || fsync(directory_fd) < 0)
+            LOG_WARN("Could not sync configuration directory {}", parent.string());
+        if (directory_fd >= 0) close(directory_fd);
         last_loaded_path_ = candidate.config_path;
         config_ = std::move(candidate);
         for (const auto& cb : change_callbacks_) cb(config_);
@@ -513,6 +528,11 @@ void ConfigManager::validate(Config& cfg) {
     cfg.window_management.animation_duration =
         std::clamp(cfg.window_management.animation_duration, 0, 2000);
     cfg.animations.duration = std::clamp(cfg.animations.duration, 0, 2000);
+    auto& profile = cfg.input.mouse.acceleration_profile;
+    if (profile != "default" && profile != "flat" && profile != "adaptive") {
+        cfg.warnings.push_back("Unknown pointer acceleration profile, using flat");
+        profile = "flat";
+    }
 }
 
 bool ConfigManager::parse_toml(const toml::table& tbl, Config& cfg) {
@@ -613,7 +633,7 @@ bool ConfigManager::parse_toml(const toml::table& tbl, Config& cfg) {
         cfg.keybindings.reload_config =
             read_value<std::string>(kb["reload_config"], "Super+Shift+R");
         cfg.keybindings.terminal_command =
-            read_value<std::string>(kb["terminal_command"], "foot");
+            read_value<std::string>(kb["terminal_command"], cfg.keybindings.terminal_command);
         cfg.keybindings.launcher_command =
             read_value<std::string>(kb["launcher_command"], cfg.keybindings.launcher_command);
         if (cfg.keybindings.launcher_command == "silen-launcher")
@@ -630,16 +650,20 @@ bool ConfigManager::parse_toml(const toml::table& tbl, Config& cfg) {
         cfg.keybindings.quit = read_value<std::string>(kb["quit"], "Super+Shift+E");
 
         const auto input = tbl["input"];
+        cfg.input.keyboard.rules =
+            read_value<std::string>(input["keyboard"]["rules"], cfg.input.keyboard.rules);
+        cfg.input.keyboard.model =
+            read_value<std::string>(input["keyboard"]["model"], cfg.input.keyboard.model);
         cfg.input.keyboard.layout =
             read_value<std::string>(input["keyboard"]["layout"], "us");
         cfg.input.keyboard.variant =
             read_value<std::string>(input["keyboard"]["variant"], "");
         cfg.input.keyboard.options =
             read_value<std::string>(input["keyboard"]["options"], "");
-        cfg.input.keyboard.repeat_rate = static_cast<int>(
-            read_value<int64_t>(input["keyboard"]["repeat_rate"], 25));
-        cfg.input.keyboard.repeat_delay = static_cast<int>(
-            read_value<int64_t>(input["keyboard"]["repeat_delay"], 200));
+        cfg.input.keyboard.repeat_rate =
+            std::clamp<int64_t>(read_value<int64_t>(input["keyboard"]["repeat_rate"], 25), 0, 1000);
+        cfg.input.keyboard.repeat_delay =
+            std::clamp<int64_t>(read_value<int64_t>(input["keyboard"]["repeat_delay"], 200), 0, 10000);
         cfg.input.mouse.sensitivity =
             read_value<double>(input["mouse"]["sensitivity"], 1.0);
         cfg.input.mouse.acceleration =
@@ -648,7 +672,8 @@ bool ConfigManager::parse_toml(const toml::table& tbl, Config& cfg) {
             read_value<bool>(input["mouse"]["natural_scrolling"], false);
         cfg.input.mouse.left_handed = read_value<bool>(input["mouse"]["left_handed"], false);
         cfg.input.mouse.touchpad_enabled = read_value<bool>(input["mouse"]["touchpad_enabled"], true);
-        cfg.input.mouse.acceleration_profile = read_value<std::string>(input["mouse"]["acceleration_profile"], "default");
+        cfg.input.mouse.acceleration_profile = read_value<std::string>(
+            input["mouse"]["acceleration_profile"], cfg.input.mouse.acceleration_profile);
         cfg.input.mouse.tap_drag = read_value<bool>(input["mouse"]["tap_drag"], true);
         cfg.input.mouse.disable_while_typing = read_value<bool>(input["mouse"]["disable_while_typing"], true);
         cfg.input.mouse.middle_emulation = read_value<bool>(input["mouse"]["middle_emulation"], false);
@@ -664,10 +689,11 @@ bool ConfigManager::parse_toml(const toml::table& tbl, Config& cfg) {
                 auto& rule = cfg.monitors.rules.emplace_back();
                 const auto& rt = *node.as_table();
                 rule.name = read_value<std::string>(rt["name"], "");
-                rule.x = static_cast<int>(read_value<int64_t>(rt["x"], 0));
-                rule.y = static_cast<int>(read_value<int64_t>(rt["y"], 0));
-                rule.width = static_cast<int>(read_value<int64_t>(rt["width"], 0));
-                rule.height = static_cast<int>(read_value<int64_t>(rt["height"], 0));
+                rule.identity = read_value<std::string>(rt["identity"], "");
+                rule.x = std::clamp<int64_t>(read_value<int64_t>(rt["x"], 0), -32768, 32767);
+                rule.y = std::clamp<int64_t>(read_value<int64_t>(rt["y"], 0), -32768, 32767);
+                rule.width = std::clamp<int64_t>(read_value<int64_t>(rt["width"], 0), 0, 32767);
+                rule.height = std::clamp<int64_t>(read_value<int64_t>(rt["height"], 0), 0, 32767);
                 rule.refresh_rate =
                     static_cast<int>(std::clamp<int64_t>(read_value<int64_t>(rt["refresh_mhz"],
                     std::clamp<int64_t>(read_value<int64_t>(rt["refresh_rate"], 0), 0, 1000) * 1000), 0, 1000000));

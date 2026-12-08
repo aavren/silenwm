@@ -43,7 +43,9 @@ with tempfile.TemporaryDirectory(prefix="silenwm-install-test-") as directory:
     portals = prefix / "share/xdg-desktop-portal/silenwm-portals.conf"
     assert "org.freedesktop.impl.portal.ScreenCast=wlr" in portals.read_text()
     assert "org.freedesktop.impl.portal.Screenshot=wlr" in portals.read_text()
-    for binary in ("silenwm", "silenctl"):
+    assert (prefix / "share/doc/silenwm/README.md").is_file()
+    assert (prefix / "share/doc/silenwm/docs/settings.md").is_file()
+    for binary in ("silenwm", "silenctl", "silen-settings"):
         assert "1.0.0" in subprocess.check_output([prefix / "bin" / binary, "--version"], text=True, cwd=root)
     user_file = prefix / "share/silenwm/user.toml"
     user_file.write_text("custom")

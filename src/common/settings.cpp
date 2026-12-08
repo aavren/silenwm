@@ -1,5 +1,6 @@
 #include "silenwm/common/settings.hpp"
 #include "silenwm/common/config.hpp"
+#include "silenwm/common/terminal.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -156,6 +157,7 @@ bool valid(std::string_view group, std::string_view key, const Json::Value& valu
         if (key != "pinned_apps") return baseline.isBool() && value.isBool();
     }
     if (group == "keybindings") {
+        if (key == "terminal_command") return value.isString() && valid_terminal_preference(value.asString());
         if (key != "custom") return !key.ends_with("_command") && simple_string(value, 128);
         if (!value.isObject() || value.size() > 64) return false;
         for (const auto& shortcut : value.getMemberNames()) {
@@ -277,6 +279,7 @@ Json::Value settings_values(const Config& config) {
     result.removeMember("general");
     result.removeMember("monitors");
     result["mouse"] = result["input"]["mouse"];
+    result["keyboard"] = result["input"]["keyboard"];
     result.removeMember("input");
     return result;
 }
@@ -286,7 +289,9 @@ bool decode_settings_snapshot(const Json::Value& settings, Config& config) {
         !settings["panel"].isObject() || !settings["dock"].isObject()) return false;
     auto encoded = settings;
     encoded["input"]["mouse"] = settings["mouse"];
+    if (settings["keyboard"].isObject()) encoded["input"]["keyboard"] = settings["keyboard"];
     encoded.removeMember("mouse");
+    encoded.removeMember("keyboard");
     const auto table = std::get<toml::table>(toml_value(encoded));
     ConfigManager manager;
     Config candidate;
@@ -307,7 +312,8 @@ bool edit_config(ConfigManager& manager, std::string& error, Edit edit, Validate
         if (lock.fd < 0 || flock(lock.fd, LOCK_EX | LOCK_NB) < 0)
             throw std::runtime_error("The configuration is busy or read-only");
         const bool file_exists = std::filesystem::exists(target);
-        auto table = file_exists ? toml::parse_file(target.string()) : ConfigManager::serialize(manager.get());
+        const auto original = file_exists ? toml::parse_file(target.string()) : ConfigManager::serialize(manager.get());
+        auto table = original;
         Config previous;
         if (!manager.parse(table, previous)) throw std::runtime_error("Existing configuration is invalid");
         edit(table, previous);
@@ -315,6 +321,11 @@ bool edit_config(ConfigManager& manager, std::string& error, Edit edit, Validate
         if (!manager.parse(table, candidate)) throw std::runtime_error("Updated configuration is invalid");
         validate(candidate, previous);
         candidate.config_path = manager.get().config_path;
+        if (file_exists && table == original) {
+            if (manager.load_from(candidate.config_path)) return true;
+            error = "Could not read the current configuration";
+            return false;
+        }
         return manager.commit(table, std::move(candidate), error);
     } catch (const std::exception& e) {
         error = e.what();
@@ -334,15 +345,20 @@ bool save_monitor_rule(ConfigManager& manager, const MonitorConfig::MonitorRule&
         if (!rules) throw std::runtime_error("Invalid monitor rules");
         toml::table* entry = nullptr;
         for (auto& item : *rules) {
-            if (auto* configured = item.as_table(); configured && (*configured)["name"].value_or("") == rule.name) {
+            auto* configured = item.as_table();
+            if (!configured || (*configured)["name"].value_or("") != rule.name) continue;
+            const auto identity = (*configured)["identity"].value_or(std::string_view{});
+            if (identity == rule.identity) {
                 entry = configured;
                 break;
             }
+            if (identity.empty()) entry = configured;
         }
         if (!entry) {
             rules->push_back(toml::table{{"name", rule.name}});
             entry = rules->back().as_table();
         }
+        if (!rule.identity.empty()) entry->insert_or_assign("identity", rule.identity);
         entry->insert_or_assign("x", rule.x);
         entry->insert_or_assign("y", rule.y);
         entry->insert_or_assign("width", rule.width);

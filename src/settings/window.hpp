@@ -39,11 +39,13 @@ private:
     void appearance();
     void wallpaper();
     void launcher();
+    void defaultApps();
     void screenshots();
     void session();
     void notifications();
     void themes();
     void fontPicker(const QString& label, const QString& key, bool fixed = false);
+    void fontSizePicker(const QString& label, const QString& key);
     void themePicker(const QString& label, const QString& key, bool cursor);
     void displays();
     void windowManagement();
@@ -63,7 +65,7 @@ private:
     QLabel* status_ = nullptr;
     QListWidget* navigation_ = nullptr;
     QWidget* pageContainer_ = nullptr;
-    enum Category { Overview, Style, Wallpaper, Displays, Windows, Workspaces, PanelDock, Launcher,
+    enum Category { Overview, Style, Wallpaper, Displays, Windows, Workspaces, PanelDock, Launcher, DefaultApps,
         Keyboard, Pointer, Screenshots, Audio, Network, Bluetooth, Notifications, Startup, Session, About };
     int category_ = Overview;
     QList<std::function<void()>> bindings_;

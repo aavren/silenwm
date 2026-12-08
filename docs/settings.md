@@ -41,3 +41,24 @@ In a standalone session, verify physical monitor changes and confirmation, libin
 Press **Super+Shift+S** and drag over the desired area. The compositor removes its overlay before reading scene pixels. It offers clipboard data as `image/png` until the selection changes. Saving and feedback are off by default. A focused-window capture reads its visible screen rectangle and includes any overlapping content. For manual checks, drag across multiple monitors and try Escape before and during a drag.
 
 Window rules match exact Wayland app IDs or XWayland classes, or a title substring. The first matching rule applies when the window opens. Floating sizes and coordinates are clamped to the target output. Nocturne is managed separately by the compositor.
+
+## v1.0 settings behavior audit
+
+| Page | When accepted changes take effect and what still needs verification |
+| --- | --- |
+| Overview | Import and reset update supported settings through IPC. Export writes portable settings. Command-bearing and hardware-specific values are excluded. |
+| Style | Colors, font sizes, borders, gaps, cursor and shell motion use the active session. Applications that load their cursor or icon theme at startup may require reopening. The built-in, imported and custom theme paths use the same validated settings. Window corner radius and title bars remain unavailable. |
+| Wallpaper | Selection, per-monitor override, fitting and solid fallback apply live. The folder and thumbnail cache belong to the current user. |
+| Displays | Arrangement, scale, transform, supported modes, refresh and adaptive sync use a timed trial. Confirmed settings persist. Output power controls and primary designation are unavailable in Settings. Physical modes and VRR still need hardware verification. |
+| Window management | Layout, ratio, gaps, borders and focus policies apply live. Floating dimensions, centering and application rules affect new windows. Snapping affects future moves. |
+| Workspaces | Count, names, switching wrap and empty indicators update live. Default workspace applies when outputs initialize. Dynamic workspaces and output assignment are unavailable. |
+| Panel and dock | Edge, visibility, height, opacity, clock, date, workspaces, modules, icon size, spacing, position, indicators, auto-hide, output scope and work-area reservation apply live. Network, audio, battery and tray items still depend on their services or devices. |
+| Keyboard shortcuts | Standard and custom bindings rebuild on acceptance. Conflicts leave the prior binding in effect. Recording requires focus on the Settings window. |
+| Mouse and touchpad | libinput speed, profile, scroll methods, tapping, drag, middle emulation, hand preference and touchpad options are available only when detected. Hardware settings need standalone testing. The compositor keeps or restores touchpad operation if it is the only usable pointer. |
+| Screenshots | Clipboard, disk saving, filename, destination, notification and available camera sound apply to the next capture. At least one image destination is required. |
+| Application launcher | Nocturne reads its own supported configuration on its next invocation. Launcher shortcut changes use compositor IPC. |
+| Audio, Network and Bluetooth | Changes go to the actual desktop services immediately when present and authorized. Nested Audio and Network pages restrict host mutations. |
+| Notifications | Banner visibility, history, do-not-disturb, default timeout and position use the running Silen notification service. Another daemon can own the session bus name. |
+| Startup applications | Application entries, delays and enablement are persisted for the next login. |
+| Session | The logout action confirms before ending the current session. Idle locking and idle power controls are unavailable on this page. |
+| About | Displays build and runtime details and copies a report. Hardware and portal status use independent asynchronous queries. |

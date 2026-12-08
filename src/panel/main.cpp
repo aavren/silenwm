@@ -35,9 +35,11 @@ int main(int argc, char** argv) {
     parser.addOptions({configOption, socketOption, outputOption});
     parser.process(app);
     silenwm::ConfigManager manager;
-    if (!(parser.isSet(configOption) ? manager.load_from(parser.value(configOption).toStdString())
-                                    : manager.load())) {
-        return 1;
+    if (parser.isSet(configOption)) {
+        if (!manager.load_from(parser.value(configOption).toStdString())) return 1;
+    } else {
+        // A running compositor can still supply its accepted settings after a malformed external edit.
+        manager.load();
     }
     auto previous = manager.get();
     auto current = previous;

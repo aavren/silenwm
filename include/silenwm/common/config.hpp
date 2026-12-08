@@ -120,7 +120,7 @@ struct KeybindingConfig {
     std::string move_to_workspace_9 = "Super+Shift+9";
     std::string open_settings = "Super+I";
     std::string reload_config = "Super+Shift+R";
-    std::string terminal_command = "foot";
+    std::string terminal_command = "auto";
     std::string launcher_command = "nocturne-launcher";
     std::string settings_command = "silen-settings";
     std::string lock_command = "silen-lock";
@@ -151,13 +151,14 @@ struct InputConfig {
         std::string scroll_method = "default";
         bool left_handed = false;
         bool touchpad_enabled = true;
-        std::string acceleration_profile = "default";
+        std::string acceleration_profile = "flat";
     } mouse;
 };
 
 struct MonitorConfig {
     struct MonitorRule {
         std::string name;
+        std::string identity;
         int x = 0;
         int y = 0;
         int width = 0;

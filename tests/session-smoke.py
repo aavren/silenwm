@@ -87,7 +87,7 @@ def idle_sample(compositor):
 def smoke(args):
     build = args.build_dir.resolve()
     env = dict(os.environ, WLR_BACKENDS=args.backend, WLR_RENDERER="pixman",
-               SILENWM_DISABLE_XWAYLAND="1", SILENWM_NESTED="1")
+               SILENWM_DISABLE_XWAYLAND="0" if args.xwayland else "1", SILENWM_NESTED="1")
     for variable in ("WAYLAND_SOCKET", "DISPLAY", "SILENWM_SOCKET"):
         env.pop(variable, None)
     if args.backend == "wayland":
@@ -107,7 +107,7 @@ def smoke(args):
         startup = "[startup]\napplications = []\n"
         pristine = startup + "[layout]\n"
         config.write_text(pristine)
-        env.update(XDG_RUNTIME_DIR=directory, HOME=str(runtime / "home"),
+        env.update(XDG_RUNTIME_DIR=directory, HOME=str(runtime / "home"), XDG_DATA_HOME=str(runtime / "data"),
                    XDG_CONFIG_HOME=str(runtime / "config"), XDG_CACHE_HOME=str(runtime / "cache"),
                    XDG_STATE_HOME=str(runtime / "state"), SILENWM_CONFIG=str(config))
         data = build / "share" if (build / "share").is_dir() else build.parent / "share"
@@ -116,18 +116,34 @@ def smoke(args):
         make_wallpaper(image)
         nocturne_fixture = False
         has_nocturne = shutil.which("nocturne-launcher", path=env["PATH"]) is not None
-        if args.shell and not has_nocturne:
-            available = subprocess.run(["python3", "-c",
-                "import gi; gi.require_version('Gtk', '3.0'); from gi.repository import Gtk"],
-                capture_output=True, env=env).returncode == 0
-            if available:
-                fixture = runtime / "bin/nocturne-launcher"
-                fixture.parent.mkdir()
-                shutil.copyfile(Path(__file__).with_name("nocturne-fixture.py"), fixture)
-                fixture.chmod(0o755)
-                env["PATH"] = str(fixture.parent) + ":" + env["PATH"]
-                nocturne_fixture = True
-                has_nocturne = True
+        if args.shell:
+            fixture_bin = runtime / "bin"
+            fixture_bin.mkdir()
+            for name in ("kitty", "foot"):
+                wrapper = fixture_bin / name
+                original = shutil.which(name, path=env["PATH"])
+                with wrapper.open("w") as script:
+                    script.write("#!/bin/sh\n")
+                    if original:
+                        script.write(f'if [ "$#" -gt 0 ]; then exec {shlex.quote(original)} "$@"; fi\n')
+                    script.write(f'printf "%s" "$WAYLAND_DISPLAY" > {shlex.quote(str(runtime / (name + ".started")))}\n')
+                wrapper.chmod(0o755)
+            env["PATH"] = str(fixture_bin) + ":" + env["PATH"]
+            apps = runtime / "data/applications"
+            apps.mkdir(parents=True)
+            (apps / "silen-test-editor.desktop").write_text(
+                "[Desktop Entry]\nType=Application\nName=Test Text Editor\nExec=/bin/true %f\nMimeType=text/plain;\n")
+            (apps / "mimeinfo.cache").write_text("[MIME Cache]\ntext/plain=silen-test-editor.desktop;\n")
+        gtk_available = args.shell and subprocess.run(["python3", "-c",
+            "import gi; gi.require_version('Gtk', '3.0'); from gi.repository import Gtk"],
+            capture_output=True, env=env).returncode == 0
+        if gtk_available and not has_nocturne:
+            fixture = runtime / "bin/nocturne-launcher"
+            shutil.copyfile(Path(__file__).with_name("nocturne-fixture.py"), fixture)
+            fixture.chmod(0o755)
+            env["PATH"] = str(fixture.parent) + ":" + env["PATH"]
+            nocturne_fixture = True
+            has_nocturne = True
         executable = build / ("silen-session" if args.shell else "silenwm")
         with (runtime / "compositor.log").open("w+") as log:
             compositor = subprocess.Popen([executable], env=env, stdout=log,
@@ -170,6 +186,8 @@ def smoke(args):
                 else:
                     compositor_process = compositor
                 assert len(state()["outputs"]) == 1
+                if args.xwayland:
+                    assert state()["xwayland"]
                 with socket.socket(socket.AF_UNIX) as peer:
                     peer.settimeout(4)
                     peer.connect(str(socket_path))
@@ -233,6 +251,30 @@ def smoke(args):
                     wait_for(panel_reserved_space, "restarted shell reservations", compositor)
                     if args.idle:
                         idle_sample(compositor_process)
+                    settings_probe = build / "silenwm-settings-ui-test"
+                    if settings_probe.is_file():
+                        subprocess.run([settings_probe], check=True, timeout=12,
+                                       env=dict(env, SILENWM_SOCKET=str(socket_path), QT_QPA_PLATFORM="offscreen"))
+                        wait_for(lambda: any(item["namespace"] == "silen-panel" and item["exclusive_zone"] == 33
+                                             for item in state()["layer_surfaces"]),
+                                 "Settings panel-height control to change the exclusive zone", compositor)
+                        print("Verified graphical Settings changes, error rollback, and About diagnostics")
+                        assert state()["settings"]["keybindings"]["terminal_command"] == "foot"
+                        assert "text/plain=silen-test-editor.desktop" in (
+                            runtime / "config/mimeapps.list").read_text()
+                        ctl("open-terminal")
+                        marker = runtime / "foot.started"
+                        expected_display = state()["wayland_socket"]
+                        wait_for(lambda: marker.is_file() and marker.read_text() == expected_display,
+                                 "the selected terminal to start on SilenWM", compositor)
+                    assert send_request(socket_path, {"command": "set_settings", "changes": {
+                        "keybindings": {"terminal_command": "auto"}}})["ok"]
+                    ctl("open-terminal")
+                    marker = runtime / "kitty.started"
+                    expected_display = state()["wayland_socket"]
+                    wait_for(lambda: marker.is_file() and marker.read_text() == expected_display,
+                             "an automatically detected terminal to start on SilenWM", compositor)
+                    print("Verified terminal auto-detection and the Default apps picker")
                     assert send_request(socket_path, {"command": "set_settings", "changes": {
                         "appearance": {"wallpaper": str(image), "wallpaper_mode": "fit"},
                         "panel": {"height": 32}}})["ok"]
@@ -377,6 +419,37 @@ def smoke(args):
 
                         wait_for(empty_dock, "empty dock to disappear", compositor)
 
+                if gtk_available:
+                    fixture = Path(__file__).with_name("transient-fixture.py").resolve()
+                    assert send_request(socket_path, {"command": "set_settings", "changes": {"window_rules": {
+                        "rules": [{"match": "title", "pattern": "SilenWM floating probe", "placement": "floating"}]
+                    }}})["ok"]
+                    def fixture_windows():
+                        windows = {item["title"]: item for item in state()["windows"]}
+                        if all(title in windows for title in ("SilenWM floating probe", "SilenWM transient probe")):
+                            return windows["SilenWM floating probe"], windows["SilenWM transient probe"]
+
+                    for backend in ("wayland", "x11") if args.xwayland else ("wayland",):
+                        ctl("launch", f"GDK_BACKEND={backend} python3 " + shlex.quote(str(fixture)))
+                        parent, child = wait_for(fixture_windows, f"{backend} floating and transient windows", compositor)
+                        assert parent["scene_layer"] == "floating" and child["scene_layer"] == "dialog", (parent, child)
+                        ctl("toggle-fullscreen", str(parent["id"]))
+                        parent, child = fixture_windows()
+                        assert parent["scene_layer"] == "fullscreen" and child["scene_layer"] == "fullscreen_dialog"
+                        ctl("toggle-fullscreen", str(parent["id"]))
+                        ctl("move-window-to-workspace", str(parent["id"]), "1")
+                        parent, child = fixture_windows()
+                        assert parent["workspace"] == child["workspace"] == 1
+                        ctl("close-window", str(child["id"]))
+                        wait_for(lambda: not any(item["id"] == child["id"] for item in state()["windows"]),
+                                 f"{backend} modal dialog to close", compositor)
+                        ctl("close-window", str(parent["id"]))
+                        wait_for(lambda: not any(item["id"] in (parent["id"], child["id"]) for item in state()["windows"]),
+                                 f"{backend} fixture to close", compositor)
+                        print(f"Verified {backend} floating and fullscreen transient stacking")
+                    assert send_request(socket_path, {"command": "set_settings", "changes": {
+                        "window_rules": {"rules": []}}})["ok"]
+
                 def take_clipboard_capture(mode, name, live_process=compositor):
                     ctl("screenshot", mode)
                     if not shutil.which("wl-paste"):
@@ -413,6 +486,8 @@ def smoke(args):
                 assert result["ok"], result
                 assert state()["outputs"][0]["position_x"] == 20
                 verify_capture()
+                if (build / "silenwm-screencopy-test").is_file() or args.capture_probe:
+                    print("Verified repeated Wayland screencopy frames at fractional scale")
                 fractional = take_clipboard_capture("monitor", "fractional.png")
                 if fractional:
                     output = state()["outputs"][0]
@@ -424,7 +499,7 @@ def smoke(args):
                 while state()["display_trial"] and time.monotonic() < timeout:
                     time.sleep(.25)
                 assert not state()["display_trial"] and state()["outputs"][0]["position_x"] == 0
-                trial["scale"] = 1.0
+                trial["transform"] = 2
                 assert send_request(socket_path, trial)["ok"]
                 assert send_request(socket_path, {"command": "confirm_display"})["ok"]
                 assert "refresh_mhz" in config.read_text()
@@ -446,12 +521,19 @@ def smoke(args):
                                 return snapshot if len(set(layers)) == 2 else None
                             snapshot = wait_for(restored_wallpaper, "persistent wallpaper on two outputs", restarted)
                             assert len(snapshot["outputs"]) == 2
+                            restored = next(item for item in snapshot["outputs"] if item["name"] == trial["output"])
+                            assert (restored["scale"], restored["position_x"], restored["position_y"], restored["transform"]) == (
+                                trial["scale"], trial["x"], trial["y"], trial["transform"])
                             verify_capture()
                             all_outputs = take_clipboard_capture("all", "both-outputs.png", restarted)
                             if all_outputs:
                                 combined_width = max(o["position_x"] + o["logical_width"] for o in snapshot["outputs"]) - min(
                                     o["position_x"] for o in snapshot["outputs"])
-                                assert struct.unpack_from(">I", all_outputs, 16)[0] == combined_width
+                                combined_height = max(o["position_y"] + o["logical_height"] for o in snapshot["outputs"]) - min(
+                                    o["position_y"] for o in snapshot["outputs"])
+                                density = max(1, *(o["scale"] for o in snapshot["outputs"]))
+                                assert struct.unpack_from(">II", all_outputs, 16) == (
+                                    int(combined_width * density), int(combined_height * density))
                             output = snapshot["outputs"][1]["name"]
                             assert send_request(socket_path, {"command": "set_settings", "changes": {
                                 "appearance": {"output_wallpapers": {output: str(image)}}}})["ok"]
@@ -493,6 +575,7 @@ if __name__ == "__main__":
     parser.add_argument("--idle", action="store_true", help="Sample idle CPU and resident memory for five seconds")
     parser.add_argument("--shell", action="store_true", help="Check panel reservation and launcher overlay")
     parser.add_argument("--capture-probe", help="Path to the built Wayland screencopy test client")
+    parser.add_argument("--xwayland", action="store_true", help="Enable and check the nested XWayland server")
     parser.add_argument("--client", action="append",
                         help="One XDG application command, repeatable for two different apps")
     args = parser.parse_args()

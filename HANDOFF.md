@@ -1,6 +1,10 @@
-# SilenWM Phase 4.1 handoff
+# SilenWM handoff
 
-The active compositor is the root CMake target built from `src/core/compositor.cpp`, `src/core/ipc.cpp` and `src/core/screenshot.cpp`. The tiler remains in `src/core/tiling.cpp`. Native shell components share `src/shell`. Older split implementations and the local Rust archive are outside the active build. Historical dock pin preferences and user files are preserved.
+## v1.0 release candidate
+
+The stabilization work is summarized in the [release readiness report](docs/release-readiness.md). Use the [standalone hardware checklist](docs/hardware-checklist.md) before approving publication. The Phase 4.1 notes below record the previous baseline.
+
+The active compositor is the root CMake target built from `src/core/compositor.cpp`, `src/core/ipc.cpp` and `src/core/screenshot.cpp`. The tiler remains in `src/core/tiling.cpp`. Native shell components share `src/shell`. The unused split implementations were removed from the working tree for v1.0. The ignored local Rust archive is outside the build and is preserved. Historical dock pin preferences and user files are preserved.
 
 ## Changes
 

@@ -3,4 +3,7 @@
 /CMakeUserPresets.json
 /compile_commands.json
 /.silenwm-archive/
+/.cache/
+/dist/
+/stage/
 __pycache__/

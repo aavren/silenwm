@@ -25,6 +25,7 @@ constexpr std::string_view usage = R"(Usage: silenctl [--socket PATH] COMMAND
   settings
   set-settings '{"panel":{"height":32}}'
   open-launcher
+  open-terminal
   open-switcher
   screenshot region|monitor|window|all|cancel
   focus-window ID
@@ -98,9 +99,11 @@ Json::Value request_from(const std::vector<std::string_view>& args) {
                                  command == "quit" ? "quit" : "reload_config";
             return request;
         }
-        if (args.size() == 1 && (command == "settings" || command == "open-launcher" || command == "open-switcher")) {
+        if (args.size() == 1 && (command == "settings" || command == "open-launcher" ||
+                                 command == "open-switcher" || command == "open-terminal")) {
             request["command"] = command == "settings" ? "get_settings" :
-                command == "open-switcher" ? "open_switcher" : "open_launcher";
+                command == "open-switcher" ? "open_switcher" :
+                command == "open-terminal" ? "open_terminal" : "open_launcher";
             return request;
         }
         if (args.size() == 2 && command == "screenshot") {

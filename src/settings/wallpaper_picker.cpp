@@ -15,9 +15,12 @@
 #include <QIcon>
 #include <QLabel>
 #include <QListView>
+#include <QPainter>
 #include <QPushButton>
 #include <QSet>
 #include <QSignalBlocker>
+#include <QStyle>
+#include <QStyledItemDelegate>
 #include <QTimer>
 #include <QUrl>
 #include <QVBoxLayout>
@@ -27,6 +30,53 @@
 #include <unistd.h>
 
 namespace silenwm {
+
+namespace {
+
+constexpr QSize thumbnailArea{156, 100};
+constexpr QSize wallpaperCell{174, 130};
+constexpr int thumbnailRole = Qt::UserRole + 1;
+
+class WallpaperDelegate final : public QStyledItemDelegate {
+public:
+    using QStyledItemDelegate::QStyledItemDelegate;
+
+    QSize sizeHint(const QStyleOptionViewItem&, const QModelIndex&) const override {
+        return wallpaperCell;
+    }
+
+    void paint(QPainter* painter, const QStyleOptionViewItem& option,
+               const QModelIndex& index) const override {
+        const auto* widget = option.widget;
+        widget->style()->drawPrimitive(QStyle::PE_PanelItemViewItem, &option, painter, widget);
+        const QRect preview(option.rect.left() + (option.rect.width() - thumbnailArea.width()) / 2,
+                            option.rect.top() + 6, thumbnailArea.width(), thumbnailArea.height());
+        const auto image = index.data(thumbnailRole).value<QImage>();
+        if (image.isNull()) {
+            QIcon::fromTheme("image-x-generic").paint(painter, preview, Qt::AlignCenter);
+        } else {
+            auto size = image.size().scaled(preview.size(), Qt::KeepAspectRatio);
+            size = size.expandedTo({1, 1});
+            QRect target(QPoint(), size);
+            target.moveCenter(preview.center());
+            painter->save();
+            painter->setRenderHint(QPainter::SmoothPixmapTransform);
+            painter->drawImage(target, image);
+            painter->restore();
+        }
+        const QRect caption(option.rect.left() + 6, preview.bottom() + 2,
+                            option.rect.width() - 12, option.rect.bottom() - preview.bottom() - 3);
+        painter->save();
+        painter->setFont(option.font);
+        painter->setPen(option.palette.color(option.state & QStyle::State_Selected
+                            ? QPalette::HighlightedText : QPalette::Text));
+        painter->drawText(caption, Qt::AlignCenter,
+            option.fontMetrics.elidedText(index.data().toString(), Qt::ElideMiddle, caption.width()));
+        painter->restore();
+    }
+};
+
+} // namespace
 
 class WallpaperModel : public QAbstractListModel {
 public:
@@ -71,11 +121,11 @@ public:
         const auto& path = items_[index.row()];
         if (role == Qt::DisplayRole) return QFileInfo(path).completeBaseName();
         if (role == Qt::UserRole || role == Qt::ToolTipRole) return path;
-        if (role != Qt::DecorationRole) return {};
-        if (auto* icon = images_.object(path)) return *icon;
+        if (role != thumbnailRole) return {};
+        if (auto* image = images_.object(path)) return *image;
         if (!failed_.contains(path) && !waiting_.contains(path) && waiting_.size() < 24)
             const_cast<WallpaperModel*>(this)->request(path);
-        return QIcon::fromTheme("image-x-generic");
+        return {};
     }
 
 private:
@@ -92,10 +142,10 @@ private:
             if (generation == generation_) {
                 const auto image = task->result();
                 if (image.isNull()) failed_.insert(path);
-                else images_.insert(path, new QIcon(QPixmap::fromImage(image)));
+                else images_.insert(path, new QImage(image));
             }
             task->deleteLater();
-            if (!items_.isEmpty()) emit dataChanged(index(0), index(items_.size() - 1), {Qt::DecorationRole});
+            if (!items_.isEmpty()) emit dataChanged(index(0), index(items_.size() - 1), {thumbnailRole});
         }, Qt::QueuedConnection);
         static QThreadPool pool;
         pool.setMaxThreadCount(2);
@@ -106,7 +156,7 @@ private:
 
     QString directory_;
     QStringList items_;
-    mutable QCache<QString, QIcon> images_{128};
+    mutable QCache<QString, QImage> images_{128};
     QSet<QString> waiting_, failed_;
     QFileSystemWatcher watcher_;
     QTimer debounce_;
@@ -137,14 +187,14 @@ WallpaperPicker::WallpaperPicker(Commit commit, QWidget* parent)
     if (!available) layout->addWidget(new QLabel("Could not open ~/Pictures/Wallpapers/.", this));
     model_ = new WallpaperModel(available ? directory : "/dev/null", this);
     grid_->setModel(model_);
+    grid_->setItemDelegate(new WallpaperDelegate(grid_));
     grid_->setViewMode(QListView::IconMode);
     grid_->setResizeMode(QListView::Adjust);
     grid_->setMovement(QListView::Static);
     grid_->setUniformItemSizes(true);
     grid_->setWrapping(true);
     grid_->setLayoutMode(QListView::Batched);
-    grid_->setIconSize({156, 100});
-    grid_->setGridSize({174, 130});
+    grid_->setGridSize(wallpaperCell);
     grid_->setMinimumHeight(285);
     layout->addWidget(grid_);
     open->setEnabled(available);
