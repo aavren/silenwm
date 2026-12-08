@@ -4,10 +4,9 @@ cxx                gcc-c++                               gcc                g++ 
 cmake              cmake                                 cmake              cmake                  cmake                    cmake  cmake  dev-build/cmake  cmake
 ninja              ninja-build                           ninja              ninja-build            ninja                    ninja  ninja  dev-build/ninja  ninja
 pkgconfig          pkgconf-pkg-config                    pkgconf            pkg-config             pkg-config               pkg-config  pkgconf  dev-build/pkgconf  pkg-config
-wlroots            pkgconfig(wlroots-0.20)               wlroots0.20        libwlroots-0.20-dev     wlroots-devel            wlroots-devel  -  -  wlroots_0_20
+wlroots            pkgconfig(wlroots-0.20)               wlroots0.20        libwlroots-0.20-dev     wlroots-devel            wlroots0.20-devel  wlroots0.20-dev  -  wlroots_0_20
 wayland            pkgconfig(wayland-client)             wayland            libwayland-dev          wayland-devel            wayland-devel  wayland-dev  dev-libs/wayland  wayland
-protocols          wayland-protocols                     wayland-protocols  wayland-protocols       wayland-protocols-devel  wayland-protocols  wayland-protocols  dev-libs/wayland-protocols  wayland-protocols
-wlr-protocols      wlr-protocols-devel                   wlr-protocols      -                      -                        -  -  -  wlr-protocols
+protocols          wayland-protocols-devel|wayland-protocols wayland-protocols wayland-protocols wayland-protocols-devel wayland-protocols wayland-protocols dev-libs/wayland-protocols wayland-protocols
 xkbcommon          pkgconfig(xkbcommon)                  libxkbcommon       libxkbcommon-dev        libxkbcommon-devel       libxkbcommon-devel  libxkbcommon-dev  x11-libs/libxkbcommon  libxkbcommon
 libinput           pkgconfig(libinput)                   libinput           libinput-dev            libinput-devel           libinput-devel  libinput-dev  dev-libs/libinput  libinput
 pixman             pkgconfig(pixman-1)                   pixman             libpixman-1-dev         pixman-devel             pixman-devel  pixman-dev  x11-libs/pixman  pixman
@@ -18,7 +17,7 @@ jsoncpp            pkgconfig(jsoncpp)                    jsoncpp            libj
 tomlplusplus       pkgconfig(tomlplusplus)               tomlplusplus       libtomlplusplus-dev     tomlplusplus-devel      tomlplusplus-devel  tomlplusplus-dev  dev-libs/tomlplusplus  tomlplusplus
 xwayland           xorg-x11-server-Xwayland              xorg-xwayland      xwayland               xwayland                  xorg-server-xwayland  xwayland  x11-base/xwayland  xwayland
 gio                glib2                                 glib2              libglib2.0-bin          glib2-tools              glib  glib  dev-libs/glib  glib
-gio-devel          pkgconfig(gio-2.0)                    glib2-devel        libglib2.0-dev          glib2-devel              glib-devel  glib-dev  dev-libs/glib  glib
+gio-devel          pkgconfig(gio-2.0)                    glib2              libglib2.0-dev          glib2-devel              glib-devel  glib-dev  dev-libs/glib  glib
 python             python3                               python             python3                python3                  python3  python3  dev-lang/python  python3
 git git git git git git git dev-vcs/git git
 cargo cargo rust cargo cargo rust cargo dev-lang/rust cargo

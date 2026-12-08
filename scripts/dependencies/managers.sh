@@ -1,9 +1,9 @@
 # shellcheck shell=bash
 select_manager() {
     case $1 in
-        fedora|rhel|centos|silen|rocky|almalinux) family=fedora; column=2; manager=dnf
+        fedora|silen|nobara) family=fedora; column=2; manager=dnf
             if command -v dnf5 >/dev/null; then manager=dnf5; fi ;;
-        arch|manjaro|endeavouros|cachyos) family=arch; column=3; manager=pacman ;;
+        arch|manjaro|endeavouros|cachyos|garuda) family=arch; column=3; manager=pacman ;;
         debian|ubuntu|linuxmint|pop) family=debian; column=4; manager=apt-get ;;
         suse|opensuse*) family=suse; column=5; manager=zypper ;;
         void) family=void; column=6; manager=xbps-install ;;
@@ -14,14 +14,23 @@ select_manager() {
     esac
 }
 
+dnf_repoquery_has() {
+    local output
+    output=$("$manager" "${manager_args[@]}" -q repoquery "$@" 2>/dev/null) || return 1
+    [[ -n $output ]]
+}
+
 package_exists() {
     local package=$1
     case $family in
         fedora)
-            local providers
-            providers=$("$manager" "${manager_args[@]}" -q repoquery --whatprovides "$package") && [[ -n $providers ]] ;;
-        arch) pacman -Si "$package" >/dev/null ;;
-        debian) apt-cache show "$package" 2>/dev/null | awk '/^Package:/ { found=1 } END { exit !found }' ;;
+            # DNF5 exits successfully even when a query matches nothing.
+            dnf_repoquery_has --installed "$package" && return 0
+            dnf_repoquery_has --available "$package" && return 0
+            dnf_repoquery_has --available --whatprovides "$package" ;;
+        arch) pacman -Q "$package" >/dev/null 2>&1 || pacman -Si "$package" >/dev/null 2>&1 ;;
+        debian) dpkg-query -W -f='${Status}' "$package" 2>/dev/null | grep -q 'install ok installed' ||
+            apt-cache show "$package" 2>/dev/null | awk '/^Package:/ { found=1 } END { exit !found }' ;;
         suse) zypper -q --non-interactive search --match-exact --type package "$package" |
             awk -F'|' -v name="$package" '$2 ~ "^[[:space:]]*" name "[[:space:]]*$" { found=1 } END { exit !found }' ;;
         void) xbps-query -R "$package" >/dev/null ;;
@@ -44,7 +53,7 @@ build_transaction() {
 compatible_wlroots_provider() {
     # Never install an unversioned package on top of another installed wlroots ABI.
     case $family in
-        arch|debian) return 0 ;;
+        arch|debian|suse|void|alpine) return 0 ;;
         fedora)
             if pkg-config --list-all 2>/dev/null |
                 awk '$1 ~ /^wlroots($|-[0-9])/ && $1 != "wlroots-0.20" {other=1} END {exit !other}'; then

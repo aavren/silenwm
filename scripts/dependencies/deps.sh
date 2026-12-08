@@ -15,18 +15,29 @@ read_os() {
     awk -v key="$1" 'index($0, key "=") == 1 {sub(/^[^=]*=/, ""); gsub(/"/, ""); print; exit}' "$os_release"
 }
 family=unknown
-for id in $(read_os ID) $(read_os ID_LIKE); do
-    if select_manager "$id"; then break; fi
-done
-if [[ $family == unknown && $mode != plan ]]; then
+unsupported=
+distribution=$(read_os ID)
+case $distribution in
+    rhel|centos|rocky|almalinux|ol|oraclelinux|scientific) unsupported=1 ;;
+esac
+if [[ -z $unsupported ]]; then
+    for candidate in "$distribution" $(read_os ID_LIKE); do
+        if select_manager "$candidate"; then break; fi
+    done
+fi
+if [[ $family == unknown && $mode != plan && -z $unsupported ]]; then
     for entry in 'fedora:dnf5' 'fedora:dnf' 'debian:apt-get' 'arch:pacman' 'suse:zypper' \
                  'void:xbps-install' 'alpine:apk' 'gentoo:emerge' 'nixos:nix'; do
         if command -v "${entry#*:}" >/dev/null; then select_manager "${entry%:*}"; break; fi
     done
 fi
 printf 'Distribution: %s %s (%s, package manager: %s, %s, %s)\n' \
-    "$(read_os ID)" "$(read_os VERSION_ID)" "$family" "${manager:-unavailable}" \
+    "$distribution" "$(read_os VERSION_ID)" "$family" "${manager:-unavailable}" \
     "$(uname -m)" "$(getconf GNU_LIBC_VERSION 2>/dev/null || printf 'non-glibc or unknown')"
+if [[ -n $unsupported ]]; then
+    printf '%s\n' 'This Red Hat family distribution is not supported. Use Fedora, Silen Linux or Nobara.' >&2
+    exit 1
+fi
 if [[ $mode == plan ]]; then
     [[ $family != unknown ]] || exit 1
     awk -v col="$column" '!/^#/ && NF {print $1, $col}' "$here/packages.tsv"
@@ -101,7 +112,6 @@ need protocols has_protocol wayland-protocols stable/xdg-shell/xdg-shell.xml \
     staging/ext-image-copy-capture/ext-image-copy-capture-v1.xml \
     staging/ext-image-capture-source/ext-image-capture-source-v1.xml \
     staging/ext-foreign-toplevel-list/ext-foreign-toplevel-list-v1.xml
-need wlr-protocols has_protocol wlr-protocols unstable/wlr-layer-shell-unstable-v1.xml
 need xkbcommon has_module xkbcommon
 need libinput has_module libinput
 need pixman has_module pixman-1

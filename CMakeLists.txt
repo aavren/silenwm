@@ -51,10 +51,10 @@ if(SILENWM_BUILD_COMPOSITOR OR SILENWM_BUILD_SHELL)
     find_package(tomlplusplus REQUIRED)
     find_program(WAYLAND_SCANNER wayland-scanner REQUIRED)
     pkg_check_modules(XKBCOMMON REQUIRED IMPORTED_TARGET xkbcommon)
-    pkg_get_variable(WLR_PROTOCOLS_DIR wlr-protocols pkgdatadir)
+    # Ship the layer-shell XML so distributions without a wlr-protocols package
+    # can build without fetching an extra source archive.
     find_file(LAYER_SHELL_XML wlr-layer-shell-unstable-v1.xml
-        HINTS "${WLR_PROTOCOLS_DIR}/unstable"
-        PATH_SUFFIXES share/wlr-protocols/unstable
+        HINTS "${CMAKE_CURRENT_SOURCE_DIR}/protocols"
         REQUIRED)
 
     add_library(silenwm_common STATIC src/common/config.cpp src/common/logging.cpp src/common/settings.cpp src/common/terminal.cpp)
@@ -190,6 +190,7 @@ if(SILENWM_BUILD_SHELL)
         install(PROGRAMS scripts/silen-session scripts/silen-autostart DESTINATION ${CMAKE_INSTALL_BINDIR})
         install(FILES config/silenwm.desktop DESTINATION ${CMAKE_INSTALL_DATADIR}/wayland-sessions)
         install(FILES config/silenwm-portals.conf DESTINATION ${CMAKE_INSTALL_DATADIR}/xdg-desktop-portal)
+        install(FILES config/silenwm-session.target DESTINATION lib/systemd/user)
         install(FILES README.md DESTINATION ${CMAKE_INSTALL_DOCDIR})
         install(FILES CHANGELOG.md RELEASE_NOTES.md BUG_AUDIT.md SETTINGS_AUDIT.md TEST_REPORT.md
             DESTINATION ${CMAKE_INSTALL_DOCDIR} OPTIONAL)

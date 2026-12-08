@@ -43,6 +43,10 @@ with tempfile.TemporaryDirectory(prefix="silenwm-install-test-") as directory:
     portals = prefix / "share/xdg-desktop-portal/silenwm-portals.conf"
     assert "org.freedesktop.impl.portal.ScreenCast=wlr" in portals.read_text()
     assert "org.freedesktop.impl.portal.Screenshot=wlr" in portals.read_text()
+    session_target = prefix / "lib/systemd/user/silenwm-session.target"
+    target_text = session_target.read_text()
+    assert "BindsTo=graphical-session.target" in target_text
+    assert "After=graphical-session.target" in target_text
     assert (prefix / "share/doc/silenwm/README.md").is_file()
     assert (prefix / "share/doc/silenwm/docs/settings.md").is_file()
     for binary in ("silenwm", "silenctl", "silen-settings"):
@@ -57,13 +61,16 @@ with tempfile.TemporaryDirectory(prefix="silenwm-install-test-") as directory:
     assert not session.exists()
     assert not (prefix / "bin/silen-session").exists()
     assert not portals.exists()
+    assert not session_target.exists()
     mappings = {
         ("silen", "fedora"): "pkgconfig(wlroots-0.20)",
+        ("nobara", "fedora"): "pkgconfig(wlroots-0.20)",
         ("arch", ""): "wlroots0.20",
+        ("garuda", "arch"): "wlroots0.20",
         ("ubuntu", "debian"): "libwlroots-0.20-dev",
         ("opensuse-tumbleweed", "suse"): "wlroots-devel",
-        ("void", ""): "wlroots-devel",
-        ("alpine", ""): "-",
+        ("void", ""): "wlroots0.20-devel",
+        ("alpine", ""): "wlroots0.20-dev",
         ("gentoo", ""): "-",
         ("nixos", ""): "wlroots_0_20",
     }
@@ -73,7 +80,12 @@ with tempfile.TemporaryDirectory(prefix="silenwm-install-test-") as directory:
         result = subprocess.check_output([source / "scripts/dependencies/deps.sh", "plan"],
                                          env=dict(os.environ, SILENWM_OS_RELEASE=str(fixture)), text=True)
         assert f"wlroots {package}\n" in result
-        assert "qt " in result and "wlr-protocols " in result and "portal-wlr " in result
+        assert "protocols " in result and "qt " in result and "portal-wlr " in result
+    fixture.write_text('ID=rocky\nID_LIKE="rhel centos fedora"\n')
+    unsupported = subprocess.run([source / "scripts/dependencies/deps.sh", "plan"],
+                                 env=dict(os.environ, SILENWM_OS_RELEASE=str(fixture)),
+                                 check=False, capture_output=True, text=True)
+    assert unsupported.returncode != 0 and "not supported" in unsupported.stderr
     fake_home = root / "home"
     bin_dir = fake_home / ".local/bin"
     bin_dir.mkdir(parents=True)

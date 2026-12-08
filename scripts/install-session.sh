@@ -58,7 +58,8 @@ for executable in silenwm silenctl silen-panel silen-launcher silen-settings sil
     fi
 done
 if [[ ! -r $prefix/share/wayland-sessions/silenwm.desktop || ! -r $prefix/share/applications/silen-settings.desktop ||
-      ! -r $prefix/share/xdg-desktop-portal/silenwm-portals.conf || ! -r $prefix/share/silenwm/silenwm.toml ]]; then
+      ! -r $prefix/share/xdg-desktop-portal/silenwm-portals.conf || ! -r $prefix/share/silenwm/silenwm.toml ||
+      ! -r $prefix/lib/systemd/user/silenwm-session.target ]]; then
     printf '%s\n' 'Installed desktop entries, portal routing or session resources could not be verified.' >&2
     exit 1
 fi
