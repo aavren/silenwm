@@ -145,6 +145,7 @@ bool valid(std::string_view group, std::string_view key, const Json::Value& valu
         if (key == "clock_format" || key == "date_format") return simple_string(value, 32) && !value.asString().empty();
         if (key == "workspace_style") return one_of(value, {"filled", "underline", "dots", "rectangles", "names"});
         if (key == "position") return one_of(value, {"top", "bottom", "left", "right"});
+        if (key == "output") return simple_string(value, 128);
         if (key != "modules") return baseline.isBool() && key != "auto_hide" && value.isBool();
     }
     if (group == "dock") {

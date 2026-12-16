@@ -46,6 +46,8 @@ int main(int argc, char** argv) {
     const auto socket = parser.value(socketOption);
     const auto output = parser.value(outputOption);
     std::unique_ptr<silenwm::Panel> panel;
+    std::map<QString, std::unique_ptr<silenwm::Panel>> outputPanels;
+    QString panelTarget;
     std::unique_ptr<silenwm::Dock> dock;
     std::map<QString, std::unique_ptr<silenwm::Dock>> outputDocks;
     qint64 screenshotSerial = -1;
@@ -69,12 +71,18 @@ int main(int argc, char** argv) {
         }
         if (bar) {
             panel.reset();
-            if (config.panel.visible) {
-                panel = std::make_unique<silenwm::Panel>(config, socket, output);
+            outputPanels.clear();
+            // One bar per display unless a single display was chosen; those are created from the IPC state.
+            if (config.panel.visible && (!config.panel.all_outputs || !output.isEmpty())) {
+                panelTarget = output.isEmpty() ? QString::fromStdString(config.panel.output) : output;
+                panel = std::make_unique<silenwm::Panel>(config, socket, panelTarget);
                 if (!panel->start()) return false;
             }
         }
-        if (theme && panel) panel->retune(config);
+        if (theme) {
+            if (panel) panel->retune(config);
+            for (auto& [name, local] : outputPanels) local->retune(config);
+        }
         if (bar || config.dock != previous.dock) {
             dock.reset();
             outputDocks.clear();
@@ -113,9 +121,33 @@ int main(int argc, char** argv) {
         const auto outputs = state.value("outputs").toArray();
         background.update(current.appearance, outputs);
         const auto& config = current;
+        QStringList outputNames;
+        for (const auto& item : outputs) outputNames.append(item.toObject().value("name").toString());
+        if (config.panel.visible && output.isEmpty()) {
+            if (config.panel.all_outputs) {
+                std::erase_if(outputPanels, [&outputNames](const auto& entry) { return !outputNames.contains(entry.first); });
+                for (const auto& name : outputNames) {
+                    if (outputPanels.contains(name)) continue;
+                    auto local = std::make_unique<silenwm::Panel>(config, socket, name);
+                    if (local->start()) outputPanels.emplace(name, std::move(local));
+                }
+            } else {
+                // Follow the chosen display as it is connected or removed; otherwise use the default one.
+                const auto chosen = QString::fromStdString(config.panel.output);
+                const auto wanted = outputNames.contains(chosen) ? chosen : QString();
+                if (panel && wanted != panelTarget) {
+                    panel.reset();
+                    panel = std::make_unique<silenwm::Panel>(config, socket, wanted);
+                    if (!panel->start()) {
+                        app.exit(1);
+                        return;
+                    }
+                    panelTarget = wanted;
+                }
+            }
+        }
         if (config.dock.visible && config.dock.all_outputs && output.isEmpty()) {
-            QStringList names;
-            for (const auto& item : outputs) names.append(item.toObject().value("name").toString());
+            const auto& names = outputNames;
             std::erase_if(outputDocks, [&names](const auto& entry) { return !names.contains(entry.first); });
             for (const auto& name : names) {
                 if (outputDocks.contains(name)) continue;

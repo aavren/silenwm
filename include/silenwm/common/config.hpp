@@ -216,6 +216,8 @@ struct PanelConfig {
     int opacity = 100;
     int width = 0;  // 0 = full width
     bool visible = true;
+    bool all_outputs = true;  // one bar per display; false uses only `output`
+    std::string output;  // display name for the bar when all_outputs is false; empty = default display
     bool auto_hide = false;
     bool show_empty_workspaces = false;
     bool show_window_title = false;

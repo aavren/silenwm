@@ -55,7 +55,7 @@ QJsonObject portableSettings(const QJsonObject& current) {
         if (key == std::string_view("appearance")) group = themeValues(group);
         if (key == std::string_view("mouse")) omit(group, {"acceleration"});
         if (key == std::string_view("workspaces")) omit(group, {"per_monitor", "persistent"});
-        if (key == std::string_view("panel")) omit(group, {"width", "auto_hide"});
+        if (key == std::string_view("panel")) omit(group, {"width", "auto_hide", "output"});
         if (key == std::string_view("dock")) omit(group, {"pinned_apps"});
         if (key == std::string_view("animations")) omit(group, {"easing"});
         if (key == std::string_view("window_management"))

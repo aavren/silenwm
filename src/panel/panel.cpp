@@ -63,6 +63,17 @@ void paintSession(QPainter& painter, const QRect& area) {
     painter.restore();
 }
 
+std::shared_ptr<PanelTray> sharedTray() {
+    static std::weak_ptr<PanelTray> instance;
+    auto tray = instance.lock();
+    if (!tray) {
+        tray = std::make_shared<PanelTray>();
+        tray->start();
+        instance = tray;
+    }
+    return tray;
+}
+
 }  // namespace
 
 Qt::Edge panelEdge(PanelConfig::Position position) {
@@ -100,7 +111,6 @@ Panel::Panel(const Config& config, QString socket, QString output)
         scheduleClock();
     });
     QObject::connect(&status_, &PanelStatus::changed, &status_, [this] { window_.redraw(); });
-    QObject::connect(&tray_, &PanelTray::changed, &tray_, [this] { window_.redraw(); });
     tooltipTimer_.setSingleShot(true);
     tooltipTimer_.setInterval(ShellMetrics::tooltipDelay);
     QObject::connect(&tooltipTimer_, &QTimer::timeout, &tooltipTimer_, [this] { showTooltip(); });
@@ -117,7 +127,10 @@ bool Panel::start() {
     if (!window_.start()) return false;
     ipc_.start();
     status_.start();
-    if (std::ranges::find(config_.modules, "tray") != config_.modules.end()) tray_.start();
+    if (std::ranges::find(config_.modules, "tray") != config_.modules.end()) {
+        tray_ = sharedTray();
+        QObject::connect(tray_.get(), &PanelTray::changed, &clock_, [this] { window_.redraw(); });
+    }
     scheduleClock();
     return true;
 }
@@ -258,7 +271,7 @@ void Panel::paint(QPainter& painter, QSize size) {
         }
     }
 
-    const auto icons = tray_.items();
+    const auto icons = tray_ ? tray_->items() : QVector<PanelTray::Item>{};
     const int traySlots = std::min(static_cast<int>(icons.size()),
                                   std::max(0, right - rightLimit) / Metrics::trayItem);
     for (int i = traySlots - 1; i >= 0; --i) {
@@ -422,7 +435,7 @@ void Panel::click(QPointF point, bool secondary) {
     tooltipTimer_.stop();
     window_.hideTooltip();
     if (!hit->trayAddress.isEmpty()) {
-        tray_.activate(hit->trayAddress, trayPosition(point.toPoint()), secondary);
+        if (tray_) tray_->activate(hit->trayAddress, trayPosition(point.toPoint()), secondary);
     } else if (!secondary && (hit->key == QStringLiteral("audio") ||
                                hit->key == QStringLiteral("network") || hit->key == QStringLiteral("session"))) {
         using Kind = SystemMenus::Kind;
