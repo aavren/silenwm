@@ -7,6 +7,8 @@
 #include "silenwm/shell/applications.hpp"
 #include "silenwm/shell/theme.hpp"
 
+#include <algorithm>
+
 #include <QCheckBox>
 #include <QColorDialog>
 #include <QComboBox>
@@ -607,6 +609,32 @@ void SettingsWindow::keyboard() {
 
 void SettingsWindow::panel() {
     toggle("Panel visibility", {}, "panel", "visible");
+    toggle("Panel on every display", "Show the panel on each connected display.", "panel", "all_outputs");
+    auto* display = new QComboBox(content_);
+    row("Panel display", "The display that shows the panel when it is not on every display.", display);
+    livePage_ = [this, display, last = QStringList{}]() mutable {
+        const auto chosen = value("panel", "output").toString();
+        QStringList names;
+        for (const auto& item : state_.value("outputs").toArray()) {
+            const auto name = item.toObject().value("name").toString();
+            if (!name.isEmpty()) names.append(name);
+        }
+        const bool single = value("panel", "all_outputs").isBool() && !value("panel", "all_outputs").toBool();
+        const QStringList key = names + QStringList{chosen, single ? "1" : "0"};
+        if (key == last && display->count() > 0) return;
+        last = key;
+        const QSignalBlocker blocker(display);
+        display->clear();
+        display->addItem("Default display", QString());
+        for (const auto& name : names) display->addItem(name, name);
+        if (!chosen.isEmpty() && display->findData(chosen) < 0)
+            display->addItem(chosen + " (not connected)", chosen);
+        display->setCurrentIndex(std::max(0, display->findData(chosen)));
+        display->setEnabled(single && value("panel", "output").isString());
+    };
+    connect(display, &QComboBox::activated, this, [this, display] {
+        change("panel", "output", display->currentData().toString());
+    });
     select("Panel edge", {}, "panel", "position",
         {{"Top", "top"}, {"Bottom", "bottom"}, {"Left", "left"}, {"Right", "right"}});
     color("Panel background", "panel_background");

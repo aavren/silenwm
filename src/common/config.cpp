@@ -378,6 +378,8 @@ toml::table ConfigManager::serialize(const Config& cfg) {
     panel_tbl.insert("opacity", cfg.panel.opacity);
     panel_tbl.insert("width", cfg.panel.width);
     panel_tbl.insert("visible", cfg.panel.visible);
+    panel_tbl.insert("all_outputs", cfg.panel.all_outputs);
+    panel_tbl.insert("output", cfg.panel.output);
     panel_tbl.insert("auto_hide", cfg.panel.auto_hide);
     panel_tbl.insert("show_empty_workspaces", cfg.panel.show_empty_workspaces);
     panel_tbl.insert("show_date", cfg.panel.show_date);
@@ -776,6 +778,8 @@ bool ConfigManager::parse_toml(const toml::table& tbl, Config& cfg) {
         cfg.panel.height = static_cast<int>(read_value<int64_t>(panel["height"], cfg.panel.height));
         cfg.panel.width = static_cast<int>(read_value<int64_t>(panel["width"], 0));
         cfg.panel.visible = read_value<bool>(panel["visible"], true);
+        cfg.panel.all_outputs = read_value<bool>(panel["all_outputs"], true);
+        cfg.panel.output = read_value<std::string>(panel["output"], "");
         cfg.panel.auto_hide = read_value<bool>(panel["auto_hide"], false);
         cfg.panel.show_empty_workspaces = read_value<bool>(panel["show_empty_workspaces"], false);
         cfg.panel.show_date = read_value<bool>(panel["show_date"], true);

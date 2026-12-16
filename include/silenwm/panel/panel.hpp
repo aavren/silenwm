@@ -12,6 +12,8 @@
 #include <QRect>
 #include <QTimer>
 
+#include <memory>
+
 namespace silenwm {
 
 class Panel {
@@ -46,7 +48,8 @@ private:
     IpcClient ipc_;
     PanelStatus status_;
     SystemMenus menus_;
-    PanelTray tray_;
+    // Shared by every panel in the process: only one StatusNotifier watcher can own the D-Bus name.
+    std::shared_ptr<PanelTray> tray_;
     QTimer clock_, tooltipTimer_;
     QJsonObject snapshot_;
     PanelState state_;

@@ -114,6 +114,9 @@ height = 28
 opacity = 100
 width = 0
 visible = true
+# Show the bar on every display. Set to false and name a display in `output` to use just one.
+all_outputs = true
+output = ""
 auto_hide = false
 show_empty_workspaces = false
 show_window_title = false
